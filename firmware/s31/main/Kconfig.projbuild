@@ -72,4 +72,14 @@ config LARKBRIDGE_STATS_PERIOD_MS
     range 200 60000
     default 1000
 
+config LARKBRIDGE_S31_DISABLE_SNIFF
+    bool "Keep the phone ACL out of sniff/hold/park"
+    default y
+    help
+        Overrides Bluedroid's BTA_DM_LINK_POLICY_SETTINGS so the default link
+        policy only allows role switch. The S31 then never requests sniff and
+        its controller rejects the phone's sniff requests. Works around the
+        v6.1-rc1 S31 controller assert at olc_acl_sniff.c:279 seen in the car
+        on 2026-12-02 when the phone dropped HFP and the ACL re-entered sniff.
+
 endmenu
