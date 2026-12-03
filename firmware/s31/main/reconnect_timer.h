@@ -69,7 +69,8 @@ static inline bool s31_reconnect_cooldown_elapsed(bool has_recycled, uint32_t la
     return !has_recycled || (uint32_t)(now_ms - last_recycle_ms) >= S31_BT_RECONNECT_RECYCLE_COOLDOWN_MS;
 }
 
-/* Intentional-disconnect suppression (car UX feature 1). RAM only: a power
+/* Intentional-disconnect suppression (car UX feature 1). RAM only (bt_gateway.c
+ * keeps it across crash/software resets in .noinit): a power
  * cycle starts clean. One user disconnect still auto-reconnects (H14 single
  * toggle recovery); the second within one connected stretch stops all
  * outbound pages. The phone can still connect to us, which lifts it. */

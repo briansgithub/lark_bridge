@@ -1,6 +1,7 @@
 #include "bt_gateway.h"
 
 #include <stdatomic.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "audio_router.h"
@@ -14,7 +15,9 @@
 #include "esp_bt_main.h"
 #include "esp_gap_bt_api.h"
 #include "esp_hf_client_api.h"
+#include "esp_attr.h"
 #include "esp_log.h"
+#include "esp_system.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
@@ -63,9 +66,58 @@ static atomic_bool s_meta_active;
      ESP_AVRC_MD_ATTR_TRACK_NUM | ESP_AVRC_MD_ATTR_NUM_TRACKS | ESP_AVRC_MD_ATTR_GENRE |      \
      ESP_AVRC_MD_ATTR_PLAYING_TIME)
 #define S31_META_POS_INTERVAL_S 2U
-/* Feature 1: intentional-disconnect strikes (RAM only), under s_disconn_mux. */
+/* Feature 1: intentional-disconnect strikes, under s_disconn_mux. RAM only, but
+ * mirrored into .noinit RAM so a panic/watchdog/software reset keeps them; a power
+ * cycle still starts clean. Without this, a crash during the user's second
+ * disconnect rebooted with zero strikes and the S31 paged the phone again. */
 static portMUX_TYPE s_disconn_mux = portMUX_INITIALIZER_UNLOCKED;
 static s31_reconnect_disconn_tracker_t s_disconn;
+#define S31_DISCONN_PERSIST_MAGIC 0x4C424453U /* "LBDS" */
+typedef struct {
+    uint32_t magic;
+    uint32_t strike_count;
+    uint32_t suppressed;
+    uint32_t check;
+} s31_disconn_persist_t;
+static __NOINIT_ATTR s31_disconn_persist_t s_disconn_persist;
+
+static uint32_t disconn_persist_check(const s31_disconn_persist_t *p)
+{
+    return ~(p->magic ^ (p->strike_count * 0x9E3779B1U) ^ (p->suppressed << 16));
+}
+
+/* Caller holds s_disconn_mux. */
+static void disconn_persist_save_locked(void)
+{
+    s_disconn_persist.magic = S31_DISCONN_PERSIST_MAGIC;
+    s_disconn_persist.strike_count = s_disconn.strike_count;
+    s_disconn_persist.suppressed = s_disconn.suppressed ? 1U : 0U;
+    s_disconn_persist.check = disconn_persist_check(&s_disconn_persist);
+}
+
+static void disconn_tracker_restore(void)
+{
+    esp_reset_reason_t reason = esp_reset_reason();
+    bool warm = reason == ESP_RST_PANIC || reason == ESP_RST_SW || reason == ESP_RST_INT_WDT ||
+                reason == ESP_RST_TASK_WDT || reason == ESP_RST_WDT;
+    s31_disconn_persist_t saved = s_disconn_persist;
+    bool valid = saved.magic == S31_DISCONN_PERSIST_MAGIC &&
+                 saved.check == disconn_persist_check(&saved) &&
+                 saved.strike_count <= (uint32_t)S31_BT_INTENTIONAL_DISCONN_LIMIT && saved.suppressed <= 1U;
+    portENTER_CRITICAL(&s_disconn_mux);
+    s31_disconn_tracker_init(&s_disconn);
+    if (warm && valid) {
+        s_disconn.strike_count = saved.strike_count;
+        s_disconn.suppressed = saved.suppressed != 0U;
+    }
+    disconn_persist_save_locked();
+    portEXIT_CRITICAL(&s_disconn_mux);
+    if (warm && valid && (saved.strike_count != 0U || saved.suppressed != 0U)) {
+        ESP_LOGW(TAG, "reset reason %d: kept %u/%u intentional-disconnect strikes, suppressed=%u",
+                 (int)reason, (unsigned int)saved.strike_count,
+                 (unsigned int)S31_BT_INTENTIONAL_DISCONN_LIMIT, (unsigned int)saved.suppressed);
+    }
+}
 
 static bool address_matches(const uint8_t first[ESP_BD_ADDR_LEN],
                             const uint8_t second[ESP_BD_ADDR_LEN])
@@ -169,6 +221,7 @@ static void disconn_on_acl_up(const uint8_t address[ESP_BD_ADDR_LEN])
     portENTER_CRITICAL(&s_disconn_mux);
     bool lifted = s31_disconn_tracker_on_connected(&s_disconn, now_ms());
     unsigned int strikes = s_disconn.strike_count;
+    disconn_persist_save_locked();
     portEXIT_CRITICAL(&s_disconn_mux);
     if (lifted) {
         ESP_LOGI(TAG, "phone-initiated reconnect while suppressed: auto-reconnect re-enabled, "
@@ -188,6 +241,7 @@ static void disconn_on_acl_down(const uint8_t address[ESP_BD_ADDR_LEN], esp_bt_s
     portENTER_CRITICAL(&s_disconn_mux);
     s31_disconn_outcome_t outcome = s31_disconn_tracker_on_disconnect(&s_disconn, hci);
     unsigned int strikes = s_disconn.strike_count;
+    disconn_persist_save_locked();
     portEXIT_CRITICAL(&s_disconn_mux);
     switch (outcome) {
     case S31_DISCONN_STRIKE:
@@ -210,6 +264,9 @@ static bool disconn_tick_allows_reconnect(uint32_t current_ms)
     portENTER_CRITICAL(&s_disconn_mux);
     bool forgiven = s31_disconn_tracker_tick(&s_disconn, current_ms);
     bool allowed = s31_disconn_tracker_reconnect_allowed(&s_disconn);
+    if (forgiven) {
+        disconn_persist_save_locked();
+    }
     portEXIT_CRITICAL(&s_disconn_mux);
     if (forgiven) {
         ESP_LOGI(TAG, "connection sustained %u ms: intentional-disconnect strikes reset",
@@ -1005,7 +1062,7 @@ esp_err_t s31_bt_gateway_init(void)
     s_call_present = false;
     s_call_setup = false;
     s_call_route_active = false;
-    s31_disconn_tracker_init(&s_disconn);
+    disconn_tracker_restore();
     s31_meta_cache_init(&s_meta);
     atomic_init(&s_meta_active, false);
     esp_bd_addr_t saved_peer = {0};
@@ -1162,6 +1219,10 @@ bool s31_bt_test_fault(const char *kind)
         atomic_store_explicit(&s_test_recycle_requested, true, memory_order_release);
         ESP_LOGW(TAG, "TEST: requested local BT stack recycle");
         return true;
+    } else if (strcmp(kind, "panic") == 0) {
+        /* Reproduces a crash reboot (e.g. the controller sniff assert) for H-tests. */
+        ESP_LOGW(TAG, "TEST: forced panic");
+        abort();
     } else if (strcmp(kind, "avrcp_tap_stop") == 0) {
         command = ESP_AVRC_PT_CMD_STOP;
     } else if (strcmp(kind, "avrcp_tap_pause") == 0) {
