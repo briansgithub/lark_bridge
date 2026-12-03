@@ -140,6 +140,7 @@ static void add_peer(bridge_json_t *json)
     bridge_json_bool(json, "stack", output_bluetooth_stack_ready());
     bridge_json_bool(json, "connected", output_bluetooth_peer_connected());
     bridge_json_bool(json, "streaming", output_bluetooth_audio_streaming());
+    bridge_json_u32(json, "avrc_sdp", output_bluetooth_avrc_sdp_mode());
     bridge_json_bool(json, "peer_saved", result == ESP_OK && found);
     if (result == ESP_OK && found) {
         char address[18];
@@ -639,6 +640,34 @@ static void handle_line(const char *line)
             respond_ok("forget_sink");
         } else {
             respond_error("forget_sink", "busy");
+        }
+        break;
+    }
+    case BRIDGE_CMD_AVRC_SDP: {
+        uint32_t mode = output_bluetooth_avrc_sdp_mode();
+        if (request.argc == 1U) {
+            if (!bridge_console_parse_u32(request.argv[0], 13U, 16U, &mode) ||
+                (mode != 13U && mode != 16U)) {
+                respond_error("avrc_sdp", "bad_args");
+                break;
+            }
+        }
+        bool change = mode != output_bluetooth_avrc_sdp_mode();
+        if (change && output_peer_store_save_avrc_sdp((uint8_t)mode) != ESP_OK) {
+            respond_error("avrc_sdp", "nvs");
+            break;
+        }
+        bridge_json_begin(&json, s_console_record, RECORD_BYTES, "resp");
+        add_identity(&json);
+        bridge_json_str(&json, "cmd", "avrc_sdp");
+        bridge_json_bool(&json, "ok", true);
+        bridge_json_u32(&json, "mode", mode);
+        bridge_json_bool(&json, "rebooting", change);
+        emit(s_console_record, &json);
+        if (change) {
+            /* The SDP record is built at AV registration: apply on a clean boot. */
+            vTaskDelay(pdMS_TO_TICKS(150U));
+            esp_restart();
         }
         break;
     }

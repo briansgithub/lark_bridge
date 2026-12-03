@@ -35,6 +35,8 @@ typedef enum {
     BRIDGE_CMD_PAIR,
     BRIDGE_CMD_SINKS,
     BRIDGE_CMD_FORGET_SINK,
+    /* Output board AVRCP TG SDP profile: avrc_sdp [13|16] (reboots on change). */
+    BRIDGE_CMD_AVRC_SDP,
 } bridge_console_command_t;
 
 typedef enum {

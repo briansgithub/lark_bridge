@@ -40,3 +40,6 @@ message(STATUS "LarkBridge: replacing ${LB_BTC_AVRC_ORIGINAL} with ${LB_BTC_AVRC
 list(REMOVE_AT LB_BT_SOURCES ${LB_BTC_AVRC_INDEX})
 list(APPEND LB_BT_SOURCES "${LB_BTC_AVRC_PATCHED}")
 set_property(TARGET __idf_bt PROPERTY SOURCES ${LB_BT_SOURCES})
+
+# AVRCP 1.3 TG SDP record rewrite, compiled with Bluedroid's private includes.
+target_sources(__idf_bt PRIVATE "${CMAKE_CURRENT_LIST_DIR}/bt_extra/lb_avrc_sdp.c")

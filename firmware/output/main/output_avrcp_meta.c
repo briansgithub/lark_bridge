@@ -4,6 +4,7 @@
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
+#include "output_bluetooth.h"
 #include "output_meta_cache.h"
 
 #include <stdatomic.h>
@@ -77,6 +78,11 @@ static void fill_param(uint8_t event_id, esp_avrc_rn_param_t *param, uint32_t no
         break;
     case ESP_AVRC_RN_TRACK_CHANGE: {
         uint64_t uid = s_cache.track_uid;
+        /* An AVRCP 1.3 TG reports a track index, and some 1.3 CTs only refresh
+         * when it changes; the 0x0 rule applies to the 1.4+ (stock) record. */
+        if (uid != OUTPUT_META_NO_TRACK && output_bluetooth_avrc_sdp_mode() == 13U) {
+            uid = s_cache.track_counter;
+        }
         for (int i = 7; i >= 0; --i) {
             param->elm_id[i] = (uint8_t)(uid & 0xffU);
             uid >>= 8U;

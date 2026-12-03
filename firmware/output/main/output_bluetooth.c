@@ -135,6 +135,8 @@ static uint32_t s_media_ack_deadline_ms;
 static uint32_t s_qualification_deadline_ms;
 
 static void apply_class_of_device(const char *why);
+static void apply_avrc_sdp_mode(void);
+bool larkbridge_avrc_tg_sdp_v13(void);
 
 static uint32_t now_ms(void) {
     return (uint32_t)(esp_timer_get_time() / 1000);
@@ -523,6 +525,7 @@ static void a2dp_callback(esp_a2d_cb_event_t event, esp_a2d_cb_param_t *paramete
     case ESP_A2D_PROF_STATE_EVT:
         if (parameter->a2d_prof_stat.init_state == ESP_A2D_INIT_SUCCESS) {
             apply_class_of_device("on A2DP init");
+            apply_avrc_sdp_mode();
         }
         break;
     case ESP_A2D_AUDIO_CFG_EVT:
@@ -739,6 +742,29 @@ static bool request_sbc_codec(bool fallback)
         ESP_LOGW(TAG, "SBC request failed: %s", esp_err_to_name(result));
     }
     return s_codec_request_pending;
+}
+
+/* AVRCP TG SDP profile, loaded from NVS before the stack starts. */
+static uint8_t s_avrc_sdp_mode = 13U;
+
+uint8_t output_bluetooth_avrc_sdp_mode(void) {
+    return s_avrc_sdp_mode;
+}
+
+/* Runs once the AV registration has created the TG record (same point as the CoD
+ * fix-up). Mode 13 republishes it as a plain AVRCP 1.3 target; see
+ * bt_extra/lb_avrc_sdp.c. Mode 16 leaves IDF's AVRCP 1.6 record untouched. */
+static void apply_avrc_sdp_mode(void) {
+    if (s_avrc_sdp_mode != 13U) {
+        ESP_LOGI(TAG, "AVRCP TG SDP record: IDF stock (1.6)");
+        return;
+    }
+    bool ok = larkbridge_avrc_tg_sdp_v13();
+    if (ok) {
+        ESP_LOGI(TAG, "AVRCP TG SDP record: AVRCP 1.3, AVCTP 1.2, category 1, no browsing");
+    } else {
+        ESP_LOGW(TAG, "AVRCP TG SDP rewrite to 1.3 failed; stock record stays");
+    }
 }
 
 /* Head units such as the Honda CR-V list only phones when they search, so
@@ -1467,6 +1493,10 @@ esp_err_t output_bluetooth_start(void) {
     }
     (void)esp_bt_gap_set_pin(ESP_BT_PIN_TYPE_FIXED, (uint8_t)pin_length, pin);
 
+    error = output_peer_store_load_avrc_sdp(&s_avrc_sdp_mode);
+    if (error != ESP_OK) {
+        ESP_LOGW(TAG, "cannot read AVRCP SDP mode: %s", esp_err_to_name(error));
+    }
     error = output_avrcp_meta_init();
     if (error != ESP_OK) {
         ESP_LOGW(TAG, "AVRCP metadata init failed: %s", esp_err_to_name(error));

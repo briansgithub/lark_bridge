@@ -28,6 +28,8 @@ typedef struct {
 
 void output_bluetooth_get_sinks(output_bluetooth_sinks_t *status);
 bool output_bluetooth_stack_ready(void);
+/* AVRCP TG SDP profile in effect: 13 (plain AVRCP 1.3 record, default) or 16 (IDF stock). */
+uint8_t output_bluetooth_avrc_sdp_mode(void);
 bool output_bluetooth_peer_connected(void);
 bool output_bluetooth_audio_streaming(void);
 #if CONFIG_LARKBRIDGE_TEST_IMAGE

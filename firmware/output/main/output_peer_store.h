@@ -17,6 +17,9 @@ esp_err_t output_peer_store_load(uint8_t address[OUTPUT_PEER_ADDRESS_SIZE], bool
  * migrated into slot 0 and the list is saved; *migrated reports that. */
 esp_err_t output_peer_store_load_list(output_sink_list_t *list, bool *migrated);
 esp_err_t output_peer_store_save_list(const output_sink_list_t *list);
+/* AVRCP TG SDP profile (13 or 16); *mode is left unchanged when unset. */
+esp_err_t output_peer_store_load_avrc_sdp(uint8_t *mode);
+esp_err_t output_peer_store_save_avrc_sdp(uint8_t mode);
 /* Erases both keys. */
 esp_err_t output_peer_store_clear(void);
 

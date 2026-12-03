@@ -46,6 +46,13 @@ static int test_parse_release(void) {
           BRIDGE_CONSOLE_BAD_ARGS);
     CHECK(!bridge_console_command_is_test_only(BRIDGE_CMD_PAIR));
     CHECK(strcmp(bridge_console_command_name(BRIDGE_CMD_FORGET_SINK), "forget_sink") == 0);
+    CHECK(bridge_console_parse("avrc_sdp", BRIDGE_IMAGE_RELEASE, &request) == BRIDGE_CONSOLE_OK);
+    CHECK(request.command == BRIDGE_CMD_AVRC_SDP && request.argc == 0U);
+    CHECK(bridge_console_parse("avrc_sdp 13", BRIDGE_IMAGE_RELEASE, &request) == BRIDGE_CONSOLE_OK);
+    CHECK(request.argc == 1U && strcmp(request.argv[0], "13") == 0);
+    CHECK(bridge_console_parse("avrc_sdp 13 16", BRIDGE_IMAGE_RELEASE, &request) ==
+          BRIDGE_CONSOLE_BAD_ARGS);
+    CHECK(!bridge_console_command_is_test_only(BRIDGE_CMD_AVRC_SDP));
     return 0;
 }
 
