@@ -132,7 +132,7 @@ def analyse_s31(samples, rep):
         if s.bt.get("reconnect_suppressed") and not prev.bt.get("reconnect_suppressed"):
             rep.problem(s.t, "phone reconnect suppressed (strike limit)")
 
-        for key in ("car", "mic", "in_call"):
+        for key in ("car", "mic", "in_call", "slow"):
             if key in p and p.get(key) != q.get(key):
                 rep.say(s.t, f"{key} {'on' if p[key] else 'off'}")
         if p.get("wanted") and p.get("wanted") != q.get("wanted"):
