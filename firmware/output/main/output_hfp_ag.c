@@ -5,6 +5,7 @@
 
 #include "esp_hf_ag_api.h"
 #include "esp_log.h"
+#include "output_bluetooth.h"
 #include "output_peer_store.h"
 
 static const char *TAG = "output_hfp_ag";
@@ -54,6 +55,11 @@ static void hfp_ag_callback(esp_hf_cb_event_t event, esp_hf_cb_param_t *param)
                  param->conn_stat.remote_bda[2], param->conn_stat.remote_bda[3],
                  param->conn_stat.remote_bda[4], param->conn_stat.remote_bda[5], (int)state,
                  (unsigned long)param->conn_stat.peer_feat);
+        if (state == ESP_HF_CONNECTION_STATE_SLC_CONNECTED) {
+            output_bluetooth_note_hfp_peer(param->conn_stat.remote_bda, true);
+        } else if (state == ESP_HF_CONNECTION_STATE_DISCONNECTED) {
+            output_bluetooth_note_hfp_peer(param->conn_stat.remote_bda, false);
+        }
         break;
     }
     case ESP_HF_AUDIO_STATE_EVT:

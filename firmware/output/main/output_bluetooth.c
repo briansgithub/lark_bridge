@@ -68,6 +68,7 @@ typedef enum {
     BT_EVENT_PAIR_REQUEST,
     BT_EVENT_FACTORY_WIPE,
     BT_EVENT_FORGET_SINK,
+    BT_EVENT_HFP_PEER,
 #if CONFIG_LARKBRIDGE_TEST_IMAGE
     BT_EVENT_TEST_FORGET,
 #endif
@@ -123,6 +124,11 @@ static esp_bd_addr_t s_requested_peer;
 static esp_bd_addr_t s_discovered_peer;
 static esp_bd_addr_t s_avrcp_peer;
 static bool s_have_discovered_peer;
+/* Car whose hands-free link is up (guarded by s_saved_peer_mux; read from the GAP callback). */
+static esp_bd_addr_t s_hfp_peer;
+static bool s_hfp_peer_valid;
+static uint8_t s_hfp_a2dp_attempts;
+#define HFP_A2DP_MAX_ATTEMPTS 3U
 static bool s_avrcp_peer_connected;
 static bool s_format_ready;
 static bool s_active_connection_valid;
@@ -197,7 +203,9 @@ static bool saved_peer_allows(const esp_bd_addr_t address)
         return true;
     }
     portENTER_CRITICAL(&s_saved_peer_mux);
-    allowed = s_sinks.count == 0U || output_sink_list_find(&s_sinks, address) >= 0;
+    /* A car with hands-free up bonded through the pairing gate, so it is ours too. */
+    allowed = s_sinks.count == 0U || output_sink_list_find(&s_sinks, address) >= 0 ||
+              (s_hfp_peer_valid && memcmp(s_hfp_peer, address, ESP_BD_ADDR_LEN) == 0);
     portEXIT_CRITICAL(&s_saved_peer_mux);
     return allowed;
 }
@@ -1160,6 +1168,51 @@ static void forget_sink(const bt_event_t *event, uint32_t current_ms)
     log_sinks("after forget");
 }
 
+/* Hands-free car waiting for its A2DP link: copy its address, if any. */
+static bool hfp_peer_wants_a2dp(esp_bd_addr_t address)
+{
+    bool wanted;
+
+    portENTER_CRITICAL(&s_saved_peer_mux);
+    wanted = s_hfp_peer_valid && s_hfp_a2dp_attempts < HFP_A2DP_MAX_ATTEMPTS;
+    if (wanted) {
+        (void)memcpy(address, s_hfp_peer, ESP_BD_ADDR_LEN);
+    }
+    portEXIT_CRITICAL(&s_saved_peer_mux);
+    return wanted;
+}
+
+static void handle_hfp_peer(const bt_event_t *event, uint32_t current_ms)
+{
+    bool connected = event->index != 0;
+
+    portENTER_CRITICAL(&s_saved_peer_mux);
+    if (connected) {
+        (void)memcpy(s_hfp_peer, event->address, ESP_BD_ADDR_LEN);
+        s_hfp_peer_valid = true;
+        s_hfp_a2dp_attempts = 0U;
+    } else if (s_hfp_peer_valid && memcmp(s_hfp_peer, event->address, ESP_BD_ADDR_LEN) == 0) {
+        s_hfp_peer_valid = false;
+    }
+    portEXIT_CRITICAL(&s_saved_peer_mux);
+    if (!connected) {
+        return;
+    }
+    if (s_state == BT_STATE_CONNECTED || s_state == BT_STATE_DISCONNECTING) {
+        return;
+    }
+    ESP_LOGI(TAG, "car " ADDR_FMT " connected hands-free; opening A2DP to it",
+             ADDR_ARGS(event->address));
+    if (s_state == BT_STATE_DISCOVERING) {
+        /* Stop searching for other sinks; DISCOVERY_STOPPED returns us to WAITING. */
+        s_have_discovered_peer = false;
+        (void)esp_bt_gap_cancel_discovery();
+    } else if (s_state == BT_STATE_WAITING) {
+        s_next_action_ms = current_ms;
+    }
+    /* CONNECTING: the WAITING step after that attempt ends picks the car first. */
+}
+
 static void handle_bt_event(const bt_event_t *event, uint32_t current_ms) {
     switch (event->type) {
     case BT_EVENT_DISCOVERY_MATCH:
@@ -1192,6 +1245,9 @@ static void handle_bt_event(const bt_event_t *event, uint32_t current_ms) {
         break;
     case BT_EVENT_CONNECTED:
         handle_connected(event, current_ms);
+        break;
+    case BT_EVENT_HFP_PEER:
+        handle_hfp_peer(event, current_ms);
         break;
     case BT_EVENT_DISCONNECTED:
         handle_disconnected(event, current_ms);
@@ -1352,8 +1408,16 @@ static void bluetooth_worker(void *context) {
         }
         if (s_state == BT_STATE_WAITING && (int32_t)(current_ms - s_next_action_ms) >= 0) {
             output_sink_list_t sinks;
+            esp_bd_addr_t hfp_peer;
             sinks_snapshot(&sinks);
-            if (pairing_open()) {
+            if (hfp_peer_wants_a2dp(hfp_peer)) {
+                portENTER_CRITICAL(&s_saved_peer_mux);
+                ++s_hfp_a2dp_attempts;
+                portEXIT_CRITICAL(&s_saved_peer_mux);
+                ESP_LOGI(TAG, "A2DP to hands-free car " ADDR_FMT " (attempt %u)",
+                         ADDR_ARGS(hfp_peer), (unsigned int)s_hfp_a2dp_attempts);
+                start_connection(hfp_peer, current_ms);
+            } else if (pairing_open()) {
                 int next = output_sink_candidates_next(&s_candidates);
                 if (next >= 0) {
                     ESP_LOGI(TAG, "pairing: trying candidate " ADDR_FMT " rssi=%d",
@@ -1589,6 +1653,17 @@ void output_bluetooth_get_sinks(output_bluetooth_sinks_t *status)
 
 bool output_bluetooth_stack_ready(void) {
     return atomic_load_explicit(&s_stack_ready, memory_order_acquire);
+}
+
+void output_bluetooth_note_hfp_peer(const uint8_t address[6], bool connected)
+{
+    bt_event_t event = {.type = BT_EVENT_HFP_PEER, .index = connected ? 1 : 0};
+
+    if (s_event_queue == NULL) {
+        return;
+    }
+    (void)memcpy(event.address, address, ESP_BD_ADDR_LEN);
+    (void)queue_control_event(&event);
 }
 
 bool output_bluetooth_peer_connected(void) {
