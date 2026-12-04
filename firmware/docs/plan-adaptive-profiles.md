@@ -1,6 +1,6 @@
 # Plan: LarkBridge shows itself as only what's actually connected
 
-Status: Phases 0-1 done 2026-12-03 (except the mid-call HFP-drop check); S31 idle bench checks for Phases 2 and 3 passed. The 32UE release/recovery and live-call checks remain open.
+Status: Phases 0-1 done 2026-12-03 (except the mid-call HFP-drop check); Phase 2: 32UE release and car-first recovery verified on the Pi rig. Automatic recovery after the Pixel re-enables Bluetooth and the live-call checks remain open.
 
 ## Goal
 
@@ -117,9 +117,25 @@ releasing the rig when the phone goes away.
 
 Bench result (2026-12-03, Pixel 9 Pro and fake-car rig): the S31 released the phone about
 10 s after the rig was blocked and reconnected about 7 s after it returned. The reverse
-direction (32UE releasing the car after phone loss) still needs implementation and testing.
+direction was implemented in 8f0fdff and tested with both boards flashed from that commit.
 Evidence for these idle tests: sibling evidence directory, phase0/adaptive_run{1,2}.log.
 The logs identify the test build as a0b872e-dirty-test-exp; the handoff associates it with 9c7b185.
+
+**2026-12-04, both boards on 8f0fdff, Pixel 9 Pro and Pi rig.** With Pixel Bluetooth off,
+the 32UE received the clear phone flag and released A2DP and HFP in about 33 s. Both
+profiles remained down until Bluetooth was re-enabled. The UART link remained healthy
+and the S31 recorded zero intentional-disconnect strikes. Both links were still down
+38 s after re-enable. Selecting LarkBridge on the Pixel restored the links for the
+next bench run. Evidence: `phone-release-20261204-010329` in the sibling evidence folder.
+
+The first car-first run entered wanted=none after blocking the rig, while the recent
+manual Pixel connection was still within the 60 s inbound-phone hold. Start the
+timed car-first test only after the phone has been connected for at least 60 s.
+Evidence: `rig-reconnect-20261204-010712`. In the rerun, after allowing the hold to expire, the S31
+released the Pixel 14.0 s after the rig was blocked. Both A2DP links recovered 19.2 s
+after the rig was unblocked. The 32UE tried its saved Honda peer before reconnecting
+to the rig. The S31 saw a local disconnect (0x16) and added no disconnect strikes.
+Evidence: `rig-reconnect-20261204-010959`.
 
 ### Phase 3: "car only" = music only
 
@@ -130,7 +146,11 @@ Exit: with the Lark TX off, music plays in the car and calls ring and stay on th
 
 Bench result (same setup): forcing mic_off with no call active dropped HFP after about
 10 s while A2DP stayed connected. Forcing mic_on restored HFP in about 2.5 s. The
-handoff reports no crashes in these runs. Incoming-call routing still needs a call test.
+handoff reports no crashes in these runs. On 8f0fdff, the first run exceeded the
+10 s HFP recovery window. In a longer run after the car-first test, HFP opened in
+22.8 s on initial mic activation, dropped in 12.1 s with A2DP still connected, and
+returned in 5.2 s on mic recovery. Evidence: `hfp-recovery-20261204-011151`.
+Incoming-call routing still needs a call test.
 
 ### Phase 4: "car + live mic" = headset, with the 15 s rule
 

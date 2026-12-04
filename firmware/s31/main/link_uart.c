@@ -152,6 +152,12 @@ bool s31_link_output_car_connected(void)
     return (atomic_load_explicit(&s_output_flags, memory_order_acquire) & BRIDGE_READY_PEER) != 0U;
 }
 
+bool s31_link_output_car_released(void)
+{
+    return (atomic_load_explicit(&s_output_flags, memory_order_acquire) &
+            BRIDGE_READY_CAR_RELEASED) != 0U;
+}
+
 static void consume_output_fifo_status(const bridge_packet_t *packet)
 {
     s_last_output_fifo_frames = bridge_get_u16_le(

@@ -192,9 +192,24 @@ static int gate_tests(void)
     return 0;
 }
 
+static int retry_tests(void)
+{
+    s31_phone_retry_t retry = {0};
+    g_start = UINT32_MAX - 100U;
+    CHECK(!s31_phone_retry_step(&retry, false, g_start));
+    CHECK(s31_phone_retry_step(&retry, true, g_start));
+    CHECK(s31_phone_retry_step(&retry, true, g_start + S31_PRESENCE_PHONE_RETRY_MS - 1U));
+    CHECK(!s31_phone_retry_step(&retry, true, g_start + S31_PRESENCE_PHONE_RETRY_MS));
+    CHECK(!s31_phone_retry_step(&retry, true, g_start + S31_PRESENCE_PHONE_RETRY_MS + 1U));
+    CHECK(!s31_phone_retry_step(&retry, false, g_start + S31_PRESENCE_PHONE_RETRY_MS + 2U));
+    CHECK(s31_phone_retry_step(&retry, true, g_start + S31_PRESENCE_PHONE_RETRY_MS + 3U));
+    CHECK(!s31_phone_retry_step(&retry, false, g_start + S31_PRESENCE_PHONE_RETRY_MS + 4U));
+    return 0;
+}
+
 int main(void)
 {
-    if (gate_tests()) {
+    if (gate_tests() || retry_tests()) {
         return 1;
     }
     const uint32_t starts[] = {0U, 123456U, UINT32_MAX - 30000U, UINT32_MAX - 100U};

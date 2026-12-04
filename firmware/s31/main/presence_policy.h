@@ -164,6 +164,25 @@ static inline uint32_t s31_presence_update(s31_presence_t *p, const s31_presence
     return events;
 }
 
+#define S31_PRESENCE_PHONE_RETRY_MS 60000U
+
+typedef struct {
+    uint32_t started_ms;
+    bool released;
+} s31_phone_retry_t;
+
+/* One retry window per car release. An ordinary car loss never opens it. */
+static inline bool s31_phone_retry_step(s31_phone_retry_t *retry, bool car_released,
+                                       uint32_t now_ms)
+{
+    if (car_released && !retry->released) {
+        retry->started_ms = now_ms;
+    }
+    retry->released = car_released;
+    return car_released &&
+           (uint32_t)(now_ms - retry->started_ms) < S31_PRESENCE_PHONE_RETRY_MS;
+}
+
 /* What the reconnect worker should do with the phone link for `wanted`. */
 typedef struct {
     bool page_hfp;

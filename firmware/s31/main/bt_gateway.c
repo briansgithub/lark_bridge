@@ -23,6 +23,7 @@
 #include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "gateway_state.h"
+#include "link_uart.h"
 #include "media_meta_cache.h"
 #include "presence.h"
 #include "s31_peer_store.h"
@@ -882,7 +883,8 @@ static esp_err_t recycle_bt_stack(void)
  * 0x16 (local host), which never counts as a user-disconnect strike. */
 static void adaptive_profiles_step(bool *hfp_up, bool *hfp_down, bool *a2dp_up, bool *a2dp_down,
                                    bool *hfp_was_up, uint32_t *hfp_up_since_ms,
-                                   uint32_t *next_drop_ms, uint32_t current_ms)
+                                   uint32_t *next_drop_ms, s31_phone_retry_t *phone_retry,
+                                   uint32_t current_ms)
 {
     if (*hfp_up && !*hfp_was_up) {
         *hfp_up_since_ms = current_ms;
@@ -917,7 +919,9 @@ static void adaptive_profiles_step(bool *hfp_up, bool *hfp_down, bool *a2dp_up, 
         *hfp_up = true;
         *hfp_down = false;
     }
-    if (!gate.page_a2dp && *a2dp_down) {
+    bool retry_phone = s31_phone_retry_step(phone_retry, s31_link_output_car_released(),
+                                           current_ms);
+    if (!gate.page_a2dp && !retry_phone && *a2dp_down) {
         *a2dp_up = true;
         *a2dp_down = false;
     }
@@ -948,6 +952,7 @@ static void reconnect_worker(void *context)
     bool hfp_was_up = false;
     uint32_t hfp_up_since_ms = 0U;
     uint32_t next_drop_ms = started_ms;
+    s31_phone_retry_t phone_retry = {0};
 #endif
     (void)context;
 
@@ -972,7 +977,7 @@ static void reconnect_worker(void *context)
         bool a2dp_down = a2dp_state == ESP_A2D_CONNECTION_STATE_DISCONNECTED;
 #if CONFIG_LARKBRIDGE_S31_ADAPTIVE_PROFILES
         adaptive_profiles_step(&hfp_up, &hfp_down, &a2dp_up, &a2dp_down, &hfp_was_up,
-                               &hfp_up_since_ms, &next_drop_ms, current_ms);
+                               &hfp_up_since_ms, &next_drop_ms, &phone_retry, current_ms);
 #endif
         bool both_down = hfp_down && a2dp_down;
 

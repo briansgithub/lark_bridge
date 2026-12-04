@@ -133,6 +133,7 @@ static bool s_have_discovered_peer;
 /* Car whose hands-free link is up (guarded by s_saved_peer_mux; read from the GAP callback). */
 static esp_bd_addr_t s_hfp_peer;
 static output_car_release_t s_car_release; /* Bluetooth worker only. */
+static atomic_bool s_car_released_for_phone;
 static bool s_hfp_peer_valid;
 static uint8_t s_hfp_a2dp_attempts;
 #define HFP_A2DP_MAX_ATTEMPTS 3U
@@ -1463,6 +1464,8 @@ static void bluetooth_worker(void *context) {
         output_car_release_step(&s_car_release, current_ms,
                                 !pairing_open() && output_control_phone_absent(),
                                 s_state == BT_STATE_CONNECTED || output_hfp_ag_slc_up());
+        atomic_store_explicit(&s_car_released_for_phone, s_car_release.released,
+                              memory_order_release);
         if (!was_released && s_car_release.released) {
             ESP_LOGI(TAG, "releasing car after 30 s without phone");
             output_hfp_ag_disconnect();
@@ -1732,6 +1735,10 @@ void output_bluetooth_note_hfp_peer(const uint8_t address[6], bool connected)
     }
     (void)memcpy(event.address, address, ESP_BD_ADDR_LEN);
     (void)queue_control_event(&event);
+}
+
+bool output_bluetooth_car_released_for_phone(void) {
+    return atomic_load_explicit(&s_car_released_for_phone, memory_order_acquire);
 }
 
 bool output_bluetooth_peer_connected(void) {

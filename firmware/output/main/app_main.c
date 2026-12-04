@@ -164,6 +164,9 @@ void app_main(void) {
             output_control_link_alive()) {
             ready |= BRIDGE_READY_AUDIO;
         }
+        if (output_bluetooth_car_released_for_phone()) {
+            ready |= BRIDGE_READY_CAR_RELEASED;
+        }
         output_control_set_local_ready(ready);
         if (ready != previous_ready) {
             ESP_LOGI(TAG, "readiness=0x%02x%s", ready,

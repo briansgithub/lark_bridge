@@ -31,6 +31,7 @@ bool output_bluetooth_stack_ready(void);
 /* AVRCP TG SDP profile in effect: 13 (plain AVRCP 1.3 record, default) or 16 (IDF stock). */
 uint8_t output_bluetooth_avrc_sdp_mode(void);
 bool output_bluetooth_peer_connected(void);
+bool output_bluetooth_car_released_for_phone(void);
 bool output_bluetooth_audio_streaming(void);
 /* The HFP AG reports a car's hands-free link (service level up/down). A car that
  * paired by searching for a phone opens only hands-free; we then open A2DP to it. */
