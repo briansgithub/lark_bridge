@@ -366,6 +366,9 @@ static void announce_hello(void)
     uint16_t capabilities = BRIDGE_CAP_USB_UAC | BRIDGE_CAP_HFP_HF |
                             BRIDGE_CAP_A2DP_SINK | BRIDGE_CAP_AVRCP_CONTROLLER |
                             BRIDGE_CAP_I2S_TX | BRIDGE_CAP_FAIL_CLOSED;
+#if CONFIG_LARKBRIDGE_S31_ADAPTIVE_PROFILES
+    capabilities |= BRIDGE_CAP_PHONE_PRESENCE;
+#endif
     payload[BRIDGE_HELLO_ROLE_OFFSET] = BRIDGE_ROLE_S31_GATEWAY;
     bridge_put_u16_le(&payload[BRIDGE_HELLO_CAPS_OFFSET], capabilities);
     bridge_put_u32_le(&payload[BRIDGE_HELLO_SESSION_OFFSET], s_local_session);

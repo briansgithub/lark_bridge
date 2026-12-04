@@ -18,6 +18,7 @@
 #include "output_hfp_ag.h"
 #include "output_peer_store.h"
 #include "output_sink_policy.h"
+#include "output_policy.h"
 
 #include <stdatomic.h>
 #include <stdbool.h>
@@ -131,6 +132,7 @@ static esp_bd_addr_t s_avrcp_peer;
 static bool s_have_discovered_peer;
 /* Car whose hands-free link is up (guarded by s_saved_peer_mux; read from the GAP callback). */
 static esp_bd_addr_t s_hfp_peer;
+static output_car_release_t s_car_release; /* Bluetooth worker only. */
 static bool s_hfp_peer_valid;
 static uint8_t s_hfp_a2dp_attempts;
 #define HFP_A2DP_MAX_ATTEMPTS 3U
@@ -922,6 +924,7 @@ static void handle_connected(const bt_event_t *event, uint32_t current_ms) {
     if (s_state == BT_STATE_DISCOVERING) {
         (void)esp_bt_gap_cancel_discovery();
     }
+    s_car_release.released = false; /* An inbound car can restart the chain. */
     (void)memcpy(s_active_peer, event->address, ESP_BD_ADDR_LEN);
     s_active_connection_handle = event->connection_handle;
     s_active_connection_valid = true;
@@ -1236,6 +1239,7 @@ static void handle_hfp_peer(const bt_event_t *event, uint32_t current_ms)
         output_hfp_ag_disconnect();
         return;
     }
+    if (s_state == BT_STATE_WAITING) s_car_release.released = false;
     if (s_state == BT_STATE_CONNECTED || s_state == BT_STATE_DISCONNECTING) {
         return;
     }
@@ -1455,7 +1459,19 @@ static void bluetooth_worker(void *context) {
                 s_next_action_ms = current_ms + PAIRING_RETRY_MS;
             }
         }
-        if (s_state == BT_STATE_WAITING && (int32_t)(current_ms - s_next_action_ms) >= 0) {
+        bool was_released = s_car_release.released;
+        output_car_release_step(&s_car_release, current_ms,
+                                !pairing_open() && output_control_phone_absent(),
+                                s_state == BT_STATE_CONNECTED || output_hfp_ag_slc_up());
+        if (!was_released && s_car_release.released) {
+            ESP_LOGI(TAG, "releasing car after 30 s without phone");
+            output_hfp_ag_disconnect();
+            drop_active_link(current_ms);
+        } else if (was_released && !s_car_release.released) {
+            s_next_action_ms = current_ms;
+        }
+        if (!s_car_release.released && s_state == BT_STATE_WAITING &&
+            (int32_t)(current_ms - s_next_action_ms) >= 0) {
             output_sink_list_t sinks;
             esp_bd_addr_t hfp_peer;
             sinks_snapshot(&sinks);

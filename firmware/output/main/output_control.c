@@ -675,6 +675,17 @@ bool output_control_link_alive(void) {
     return alive;
 }
 
+bool output_control_phone_absent(void) {
+    portENTER_CRITICAL(&s_policy_mux);
+    uint32_t current_ms = now_ms();
+    bool absent = (s_remote_capabilities & BRIDGE_CAP_PHONE_PRESENCE) &&
+                  s_policy.hello_valid && s_policy.heartbeat_seen &&
+                  current_ms - s_policy.last_heartbeat_ms < s_policy.heartbeat_timeout_ms &&
+                  !(s_policy.remote_ready_flags & BRIDGE_READY_PHONE);
+    portEXIT_CRITICAL(&s_policy_mux);
+    return absent;
+}
+
 bool output_control_audio_allowed(void) {
     return full_audio_allowed_at(now_ms());
 }

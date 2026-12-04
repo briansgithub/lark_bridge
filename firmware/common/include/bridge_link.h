@@ -55,7 +55,8 @@ typedef enum {
     BRIDGE_CAP_AVRCP_TARGET = 1U << 6,
     BRIDGE_CAP_I2S_RX = 1U << 7,
     BRIDGE_CAP_FAIL_CLOSED = 1U << 8,
-    BRIDGE_CAP_MEDIA_META = 1U << 9 /* output accepts BRIDGE_MESSAGE_MEDIA_META */
+    BRIDGE_CAP_MEDIA_META = 1U << 9, /* output accepts BRIDGE_MESSAGE_MEDIA_META */
+    BRIDGE_CAP_PHONE_PRESENCE = 1U << 10
 } bridge_capability_t;
 
 typedef enum {

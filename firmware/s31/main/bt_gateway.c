@@ -1256,6 +1256,14 @@ esp_err_t s31_bt_send_avrcp(uint8_t command, uint8_t key_state, uint32_t origin)
     return result;
 }
 
+bool s31_bt_phone_connected(void)
+{
+    return atomic_load_explicit(&s_a2dp_connection_state, memory_order_acquire) ==
+               ESP_A2D_CONNECTION_STATE_CONNECTED ||
+           atomic_load_explicit(&s_hfp_service_state, memory_order_acquire) ==
+               ESP_HF_CLIENT_CONNECTION_STATE_SLC_CONNECTED;
+}
+
 void s31_bt_get_status(s31_bt_status_t *status)
 {
     if (status == NULL) {

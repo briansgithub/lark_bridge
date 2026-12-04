@@ -8,6 +8,7 @@
 #include "sdkconfig.h"
 
 esp_err_t s31_bt_gateway_init(void);
+bool s31_bt_phone_connected(void);
 bool s31_bt_avrcp_command_supported(uint8_t command);
 /* origin identifies the car tap (bridge_tap_origin of output session and sequence); a repeat
  * with the same origin is a retry of the same tap. */

@@ -47,6 +47,24 @@ int main(void) {
     CHECK(output_policy_audio_allowed(&policy, 3U));
     CHECK(output_policy_tick(&policy, 20U));
 
+    output_car_release_t car = {0};
+    output_car_release_step(&car, 0U, true, false);
+    CHECK(!car.released && !car.timing);
+    output_car_release_step(&car, 100U, true, true);
+    output_car_release_step(&car, 30099U, true, true);
+    CHECK(!car.released);
+    output_car_release_step(&car, 30100U, false, true);
+    CHECK(!car.released && !car.timing);
+    output_car_release_step(&car, UINT32_MAX - 99U, true, true);
+    output_car_release_step(&car, 29899U, true, true);
+    CHECK(!car.released);
+    output_car_release_step(&car, 29900U, true, true);
+    CHECK(car.released);
+    output_car_release_step(&car, 31000U, true, false);
+    CHECK(car.released);
+    output_car_release_step(&car, 32000U, false, false);
+    CHECK(!car.released);
+
     (void)puts("output policy tests passed");
     return 0;
 }

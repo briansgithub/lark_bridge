@@ -12,6 +12,21 @@ static bool heartbeat_is_fresh(const output_policy_t *policy, uint32_t now_ms) {
            (uint32_t)(now_ms - policy->last_heartbeat_ms) < policy->heartbeat_timeout_ms;
 }
 
+void output_car_release_step(output_car_release_t *state, uint32_t now_ms,
+                             bool phone_absent, bool car_connected) {
+    if (!phone_absent) {
+        state->released = false;
+        state->timing = false;
+    } else if (!car_connected) {
+        state->timing = false;
+    } else if (!state->timing) {
+        state->absent_since_ms = now_ms;
+        state->timing = true;
+    } else if (now_ms - state->absent_since_ms >= 30000U) {
+        state->released = true;
+    }
+}
+
 void output_policy_init(output_policy_t *policy, uint32_t heartbeat_timeout_ms) {
     if (policy == NULL) {
         return;

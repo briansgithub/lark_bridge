@@ -17,6 +17,15 @@ typedef struct {
     uint32_t heartbeat_timeout_ms;
 } output_policy_t;
 
+typedef struct {
+    uint32_t absent_since_ms;
+    bool timing;
+    bool released;
+} output_car_release_t;
+
+void output_car_release_step(output_car_release_t *state, uint32_t now_ms,
+                             bool phone_absent, bool car_connected);
+
 void output_policy_init(output_policy_t *policy, uint32_t heartbeat_timeout_ms);
 bool output_policy_accept_hello(output_policy_t *policy, uint8_t role, uint16_t capabilities);
 bool output_policy_accept_heartbeat(
