@@ -54,6 +54,10 @@ static TaskHandle_t s_stats_task;
 static TaskHandle_t s_console_task;
 /* Times the console task had to kick a wedged USB TX FIFO (see console_task). */
 static volatile uint32_t s_usj_kicks;
+#if CONFIG_LARKBRIDGE_S31_DISABLE_SNIFF
+uint32_t larkbridge_sniff_refused_count(void); /* bt_extra/lb_no_sniff.c */
+uint32_t larkbridge_link_policy_masked_count(void);
+#endif
 #define USJ_WEDGE_MS 100U
 static char s_stats_record[RECORD_BYTES];
 static char s_console_record[RECORD_BYTES];
@@ -180,6 +184,10 @@ static void build_stats(bridge_json_t *json, char *buffer, const char *type)
     add_heap(json);
     bridge_json_u32(json, "ready", s31_gateway_ready_flags());
     bridge_json_u32(json, "usj_kicks", s_usj_kicks);
+#if CONFIG_LARKBRIDGE_S31_DISABLE_SNIFF
+    bridge_json_u32(json, "sniff_refused", larkbridge_sniff_refused_count());
+    bridge_json_u32(json, "policy_masked", larkbridge_link_policy_masked_count());
+#endif
     bridge_json_u32(json, "fault", (uint32_t)gateway.last_fault);
     bridge_json_bool(json, "out_link", gateway.output_link_alive);
     bridge_json_object_begin(json, "session");
@@ -220,6 +228,9 @@ static void build_stats(bridge_json_t *json, char *buffer, const char *type)
     bridge_json_u32(json, "opens", uac.opens);
     bridge_json_u32(json, "reopen", uac.reopen_attempts);
     bridge_json_u32(json, "lost", uac.events_lost);
+    bridge_json_u32(json, "sig_n", uac.sig_samples);
+    bridge_json_u32(json, "sig_nz", uac.sig_nonzero);
+    bridge_json_u32(json, "sig_peak", uac.sig_peak);
     bridge_json_object_end(json);
     bridge_json_object_begin(json, "hwm");
     bridge_json_u32(json, "stats", (uint32_t)uxTaskGetStackHighWaterMark(s_stats_task));

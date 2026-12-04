@@ -17,4 +17,8 @@ if(CONFIG_LARKBRIDGE_S31_DISABLE_SNIFF)
     target_compile_definitions(${bt_component} PRIVATE
         "BTA_DM_LINK_POLICY_SETTINGS=(HCI_ENABLE_MASTER_SLAVE_SWITCH)")
     message(STATUS "LarkBridge: Bluedroid link policy without sniff/hold/park")
+    # The link policy only blocks phone-initiated sniff; also refuse sniff that
+    # Bluedroid's own power manager requests (see bt_extra/lb_no_sniff.c).
+    target_sources(${bt_component} PRIVATE "${CMAKE_CURRENT_LIST_DIR}/bt_extra/lb_no_sniff.c")
+    target_link_options(${bt_component} INTERFACE "-Wl,--wrap=BTM_SetPowerMode" "-Wl,--wrap=BTM_SetLinkPolicy")
 endif()
