@@ -1,6 +1,6 @@
 # Plan: LarkBridge shows itself as only what's actually connected
 
-Status: proposed 2026-12-03 (Brian approved the behaviour; not started).
+Status: Phase 0 done 2026-12-03 except the mid-call HFP-drop check; Phase 1 next.
 
 ## Goal
 
@@ -48,6 +48,29 @@ headset), so "mic only" is treated as "nothing".
 3. Write results into this file before Phase 1.
 
 Exit: detector chosen; Android behaviour known for each transition.
+
+#### Phase 0 results (2026-12-03, bench, Pixel 9 Pro + rig as car)
+
+- **Lark detector.** TX off or out of range = exact zeros (0 non-zero samples). TX on and
+  quiet = ~97% non-zero samples (67-88% with the transmitter's noise filter on, peak
+  5-44); speech peaks up to ~11k. Detector: >= 10% non-zero samples in a 1 s window.
+  Wide margin both ways; noise-filter mode is still "live". Stats: `sig_n`, `sig_nz`,
+  `sig_peak` in S31 `status` (window resets on each read).
+- **HFP dropped by the S31, no call** (test hook `fault hfp_hold`): A2DP stays connected
+  and music keeps playing; Android shows the device as media-only. The phone made
+  **no** attempt to reopen HFP in ~4 min. A2DP/HFP connection policy stayed at 100
+  (the user's toggles are not changed). On release the S31 reopens HFP and the phone
+  accepts at once. → Phase 3 can simply not open HFP; refusal of inbound HFP is a
+  fallback only.
+- **Mid-call HFP drop**: not measured yet (needs a live call); do before Phase 4.
+- **Found and fixed: S31 controller crash on HFP reconnect.** `tlsf_free ... block
+  already marked as free` in the BT controller (`r_olc_acl_datapath_lmp_tx_prog`)
+  during sniff/unsniff churn right after the SLC comes up. e3b6f1d's link-policy
+  default was not enough: BTA PM asks for sniff via `BTM_SetPowerMode` (no policy
+  check), and BTA AV re-enables sniff in the per-link policy so the phone could start
+  sniff. Fix: `bt_extra/lb_no_sniff.c` wraps both calls (`-Wl,--wrap`). Soak: 3
+  reboots + 10 HFP drop/reopen cycles → 0 sniff commands, 0 mode changes, 0 crashes
+  (`policy_masked` 6).
 
 ### Phase 1: presence model (S31, no behaviour change)
 

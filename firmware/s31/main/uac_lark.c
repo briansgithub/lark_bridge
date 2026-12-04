@@ -56,6 +56,31 @@ static uint8_t s_reopen_attempts;
 static TickType_t s_reopen_at;
 static atomic_uint_fast32_t s_rx_packets;
 static atomic_uint_fast32_t s_rx_bytes;
+static atomic_uint_fast32_t s_sig_samples;
+static atomic_uint_fast32_t s_sig_nonzero;
+static atomic_uint_fast32_t s_sig_peak;
+
+/* Signal presence for the "is the Lark transmitter on" detector. */
+static void note_signal(const uint8_t *data, uint32_t bytes)
+{
+    const int16_t *samples = (const int16_t *)data;
+    uint32_t count = bytes / sizeof(int16_t);
+    uint32_t nonzero = 0U;
+    uint32_t peak = 0U;
+    for (uint32_t i = 0U; i < count; ++i) {
+        int32_t value = samples[i];
+        uint32_t magnitude = (uint32_t)(value < 0 ? -value : value);
+        nonzero += magnitude != 0U;
+        if (magnitude > peak) {
+            peak = magnitude;
+        }
+    }
+    atomic_fetch_add_explicit(&s_sig_samples, count, memory_order_relaxed);
+    atomic_fetch_add_explicit(&s_sig_nonzero, nonzero, memory_order_relaxed);
+    if (peak > atomic_load_explicit(&s_sig_peak, memory_order_relaxed)) {
+        atomic_store_explicit(&s_sig_peak, peak, memory_order_relaxed);
+    }
+}
 static atomic_uint_fast32_t s_read_errors;
 static atomic_uint_fast32_t s_transfer_errors;
 static atomic_uint_fast32_t s_disconnects;
@@ -310,6 +335,7 @@ static void handle_device_event(const uac_queue_event_t *message)
                 }
                 atomic_fetch_add_explicit(&s_rx_packets, 1U, memory_order_relaxed);
                 atomic_fetch_add_explicit(&s_rx_bytes, bytes_read, memory_order_relaxed);
+                note_signal(capture, bytes_read);
                 s31_audio_router_write_lark(capture, bytes_read);
             }
             if (result == ESP_ERR_INVALID_STATE) {
@@ -481,4 +507,7 @@ void s31_uac_lark_get_stats(s31_uac_stats_t *stats)
     stats->reopen_attempts =
         (uint32_t)atomic_load_explicit(&s_reopen_total, memory_order_relaxed);
     stats->events_lost = (uint32_t)atomic_load_explicit(&s_events_lost, memory_order_relaxed);
+    stats->sig_samples = (uint32_t)atomic_exchange_explicit(&s_sig_samples, 0U, memory_order_relaxed);
+    stats->sig_nonzero = (uint32_t)atomic_exchange_explicit(&s_sig_nonzero, 0U, memory_order_relaxed);
+    stats->sig_peak = (uint32_t)atomic_exchange_explicit(&s_sig_peak, 0U, memory_order_relaxed);
 }

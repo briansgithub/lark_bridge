@@ -30,6 +30,11 @@
 
 static const char *TAG = "s31_bt";
 static atomic_bool s_hfp_audio_connected;
+#if CONFIG_LARKBRIDGE_TEST_IMAGE
+/* Phase 0 probe: keep HFP down (refuse phone-initiated SLCs) to watch Android. */
+static atomic_bool s_test_hfp_hold;
+static atomic_uint s_test_hfp_refused;
+#endif
 static atomic_bool s_avrcp_connected;
 static atomic_bool s_a2dp_format_supported;
 static atomic_bool s_hfp_profile_ready;
@@ -348,6 +353,14 @@ static void hfp_callback(esp_hf_client_cb_event_t event, esp_hf_client_cb_param_
             (void)esp_hf_client_disconnect(parameter->conn_stat.remote_bda);
             break;
         }
+#if CONFIG_LARKBRIDGE_TEST_IMAGE
+        if (parameter->conn_stat.state == ESP_HF_CLIENT_CONNECTION_STATE_SLC_CONNECTED &&
+            atomic_load_explicit(&s_test_hfp_hold, memory_order_acquire)) {
+            unsigned refused = atomic_fetch_add(&s_test_hfp_refused, 1U) + 1U;
+            ESP_LOGW(TAG, "TEST: HFP held down; dropping phone-initiated SLC (#%u)", refused);
+            (void)esp_hf_client_disconnect(parameter->conn_stat.remote_bda);
+        }
+#endif
         if (parameter->conn_stat.state == ESP_HF_CLIENT_CONNECTION_STATE_DISCONNECTED) {
             atomic_store(&s_hfp_audio_connected, false);
             s31_gateway_apply_session_event(BRIDGE_SESSION_EVENT_HFP_DOWN);
@@ -895,6 +908,12 @@ static void reconnect_worker(void *context)
         uint32_t current_ms = now_ms();
 
         bool hfp_down = hfp_state == ESP_HF_CLIENT_CONNECTION_STATE_DISCONNECTED;
+#if CONFIG_LARKBRIDGE_TEST_IMAGE
+        if (atomic_load_explicit(&s_test_hfp_hold, memory_order_acquire)) {
+            hfp_up = true;   /* never page HFP while held */
+            hfp_down = false;
+        }
+#endif
         bool a2dp_down = a2dp_state == ESP_A2D_CONNECTION_STATE_DISCONNECTED;
         bool both_down = hfp_down && a2dp_down;
 
@@ -1218,6 +1237,20 @@ bool s31_bt_test_fault(const char *kind)
     } else if (strcmp(kind, "bt_recycle") == 0) {
         atomic_store_explicit(&s_test_recycle_requested, true, memory_order_release);
         ESP_LOGW(TAG, "TEST: requested local BT stack recycle");
+        return true;
+    } else if (strcmp(kind, "hfp_hold") == 0) {
+        esp_bd_addr_t peer;
+        atomic_store_explicit(&s_test_hfp_hold, true, memory_order_release);
+        atomic_store(&s_test_hfp_refused, 0U);
+        if (upstream_snapshot(peer)) {
+            esp_err_t result = esp_hf_client_disconnect(peer);
+            ESP_LOGW(TAG, "TEST: HFP hold on; disconnect %s", esp_err_to_name(result));
+        }
+        return true;
+    } else if (strcmp(kind, "hfp_release") == 0) {
+        atomic_store_explicit(&s_test_hfp_hold, false, memory_order_release);
+        ESP_LOGW(TAG, "TEST: HFP hold off after %u refused phone SLCs",
+                 atomic_load(&s_test_hfp_refused));
         return true;
     } else if (strcmp(kind, "panic") == 0) {
         /* Reproduces a crash reboot (e.g. the controller sniff assert) for H-tests. */

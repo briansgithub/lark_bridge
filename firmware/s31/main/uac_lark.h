@@ -15,6 +15,10 @@ typedef struct {
     uint32_t opens;
     uint32_t reopen_attempts;
     uint32_t events_lost; /* queue overflow drops since boot */
+    /* Lark signal since the previous stats read (window resets on read). */
+    uint32_t sig_samples;
+    uint32_t sig_nonzero;
+    uint32_t sig_peak;    /* max |sample| */
 } s31_uac_stats_t;
 
 esp_err_t s31_uac_lark_init(void);
