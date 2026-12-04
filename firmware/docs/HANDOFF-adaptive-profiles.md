@@ -63,26 +63,32 @@ Release builds of 474cd42 compile for both boards. Build the 32UE WITHOUT the S3
 
 Overnight soak: 25 cycles of mic off/on and rig block/unblock, on the S31 test image of e9e89c6 plus the beep. Result: **25/25 cycles passed, 0 crashes, 0 stack recycles** (about 76 s per cycle: mic off → A2DP only in about 12 s, mic on → headset in about 6-8 s, car gone → phone released in about 37 s, car back → headset in about 20 s). Log: `phase0soak1.log`.
 
-## Remaining work (in order)
+## Results 2026-12-04 (Pixel 7a, because Brian was away and the 9 Pro had no adb)
 
-1. **Phone-retry test (needs adb to the Pixel 9 Pro).**
-   - Wireless debugging was off all night; the port reporter saw port 37461 refusing connections.
-   - With it on, run `py -3 -B -u _approve\larkbridge_test_phases_claude.py --phone-retry`. It builds and flashes e9e89c6 and toggles the Pixel's Bluetooth.
-   - Pass = both links back within 20 s and no new strike. Repeat 3 times.
-   - If the orphan recycle fires (`hit 0x0b` in s31.log), recovery takes about 5 s (boot hold) plus a page.
-   - If that misses the 20 s target, also delay the first retry page by about 6 s after the car-release bit appears. That lets the Pixel's Bluetooth finish starting before we page it.
-2. **Mid-call test (needs Brian on a call).**
-   - During a call on LarkBridge, run `fault mic_off`. Expect:
-     - the beep at about 2 s;
-     - HFP dropped at 15 s, with the call on the phone earpiece (`adb shell dumpsys telecom`);
-     - music unaffected.
-   - Run `fault mic_on` within 15 s and expect a cancel.
-   - Blind-spot check: start a call in car-only mode, run `fault mic_on`, and see whether Android moves the active call to LarkBridge.
-   - Record both results in the plan.
-3. **Real Lark TX check (Brian):** TX off → HFP drops after about 10 s; TX on → HFP comes back.
+The 7a has no SIM, so calls were Discord voice calls: the Emojis server, General voice channel. To pair the 7a, the S31's bond storage (NVS) was backed up, erased, and restored afterwards. The backup is in `lark_bridge-evidence\nvs-backup-9pro-20261204\`. The 9 Pro bond is back (`peer_bound: true`), and the 7a has forgotten LarkBridge.
+
+- **Phone-retry test, 3/3 PASS:** recovery took 9.7, 7.7 and 7.7 s against the 20 s target, with no strikes.
+  - The orphan-ACL condition (0x0b) did not recur with the 7a, so e9e89c6's recycle path is still unexercised on hardware. It can still be checked with the 9 Pro.
+  - Reports: `_approve\larkbridge-test-phone-retry-claude.result.txt`, plus the `lark_bridge-evidence\larkbridge-bench-oveb8f69-*` folders.
+- **Mid-call, mic lost (case A), PASS:**
+  - The beep plays 3.1 s after the loss.
+  - HFP drops about 15 s after the loss (17.3 s measured, including polling).
+  - Call audio moves to the phone earpiece, and A2DP stays connected.
+- **Mid-call, mic back within the grace (case B), PASS:** the grace is cancelled and HFP stays up for the rest of the call.
+- **Blind spot (case C), observed:** start a call in car-only mode, then the mic comes back.
+  - HFP reconnects and Android moves the live call onto LarkBridge (`bt_sco_hs`).
+  - This is likely the wanted behaviour (the mic came back, so the call goes to the car). Brian should confirm.
+- **709e804:** open HFP call audio (SCO) now counts as a call, so VoIP apps without call indicators still get the 15 s grace. Discord happened to send indicators too.
+- Logs: `phase0\midcall2.log` (cases B and C), `phase0\midcall_a1.log` (case A). Scripts: `phase0\midcall.py`, `midcall_a.py`, `ui7a.py`.
+- Release images of 709e804 for the car test, with SHA256SUMS: `lark_bridge-evidence\release-709e804\`.
+
+## Remaining work
+
+1. **Optional with the 9 Pro:** rerun `_approve\larkbridge_test_phases_claude.py --phone-retry` (default phone = 9 Pro) to see whether its earlier 0x0b orphan recurs and the recycle clears it.
+2. **Real Lark TX check (Brian):** TX off → HFP drops after about 10 s; TX on → HFP comes back.
+3. **Real phone call** on the 9 Pro with the Lark TX turned off mid-call, as a final confirmation of the beep and the call move.
 4. **Car test (Brian):**
-   - Flash `release-474cd42`, or a newer release after item 1.
-   - Run `car_capture.py` and walk the checklist in the plan's Phase 5.
+   - Flash `release-709e804`, run `car_capture.py`, and walk the checklist in the plan's Phase 5.
    - Then update `firmware/docs/HANDOFF.md`, the qualification matrix and the PR #4 description, and delete this file.
 
 Known design choices (see the plan's Phase 1 notes):
