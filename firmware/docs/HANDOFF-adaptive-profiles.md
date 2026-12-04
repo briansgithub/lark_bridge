@@ -82,6 +82,39 @@ The 7a has no SIM, so calls were Discord voice calls: the Emojis server, General
 - Logs: `phase0\midcall2.log` (cases B and C), `phase0\midcall_a1.log` (case A). Scripts: `phase0\midcall.py`, `midcall_a.py`, `ui7a.py`.
 - Release images of 709e804 for the car test, with SHA256SUMS: `lark_bridge-evidence\release-709e804\`.
 
+## Hardening run 2026-12-04 (Pixel 7a + Discord, rig as car)
+
+Scripts and logs: `lark_bridge-evidence\phase0\` (`bench.py` shared helpers; `cases.py`,
+`recovery.py`, `mic_flap.py`, `soak2.py`). Discord join/leave is now reliable (about 5 s):
+open the voice channel from the verified channel list, tap Join only when it is green, leave
+with the red hang-up button (force-stop leaves a ghost in the channel).
+
+| Test | Result |
+|---|---|
+| Calls: car gone (A), car back (B), call ends in grace (C), call starts after mic loss (D), back-to-back (E), phone BT off/on (F); 3 runs each | 18/18 pass (F3 counted one strike: BT-off can send 0x13, the same code as Settings > Disconnect; by design, the phone reconnects itself) |
+| Recovery: S31 crash, S31 reset, 32UE reset, both reset; 3 runs each | 12/12 pass. Headset back in 18-20 s (S31), 7-8 s (32UE), 17 s (both); no strikes, no recycles, bond kept |
+| Flaky mic, no call (0.5-20 s on/off) | ≤10 s: no change at all. 20 s: HFP flapped every 40 s, **fixed in b0bbf24** (now settles to A2DP after one cycle) |
+| Flaky mic in a call | Call always kept. 5 s flicker beeped 12 times in 2 min, **fixed in 51de6af** (2 beeps). 20 s: one beep, call moved at 15 s (correct). The 0.5 s case is a test artefact (forced mic is sampled once a second; the real Lark is judged over the whole window) |
+| `fault conn_exists` while connected | ignored, as designed (5e241cc) |
+| Host: presence fuzz (3000 x 4000 ticks) | pass; catches planted bugs |
+| Release images | no test-fault strings |
+| 8 h random soak (`soak8h.log`) | running |
+
+New code: 5e241cc (recycle/0x0b stats, `fault conn_exists`), fa52233 (fuzz test), e1b04b7
+(`tools/car_report.py`), ab99e3b (`docs/car-checklist-adaptive.md`), 698cd23 (portable-core CI
+fix: `M_PI` under strict C11), b0bbf24 (slow return for a flaky mic), 51de6af (one beep per
+minute).
+
+**Findings for Brian (decisions):**
+1. **Car lost mid-call** (car BT drops while the bridge stays powered): HFP is kept by the spec,
+   so the call stays on LarkBridge with no speaker until it ends. Proposal: treat it like mic
+   loss (move the call to the phone after the 10 s car-absent debounce).
+2. **Call starts on the phone, then the car or mic comes back** (cases B, F and the earlier C):
+   HFP reconnects and Android moves the live call into the car. The S31 cannot see a call
+   without HFP. Probably wanted; it does break "no automatic return mid-call".
+3. **32UE heap dip:** min free fell to 10.8 KB once, when the car dropped while music was
+   streaming (free 55-63 KB otherwise, no leak over 20 min). The soak watches for it again.
+
 ## Remaining work
 
 1. **Optional with the 9 Pro:** rerun `_approve\larkbridge_test_phases_claude.py --phone-retry` (default phone = 9 Pro) to see whether its earlier 0x0b orphan recurs and the recycle clears it.
