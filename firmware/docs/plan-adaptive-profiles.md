@@ -1,6 +1,6 @@
 # Plan: LarkBridge shows itself as only what's actually connected
 
-Status: Phases 0-1 done 2026-12-03 (except the mid-call HFP-drop check); Phase 2 next.
+Status: Phases 0-1 done 2026-12-03 (except the mid-call HFP-drop check); S31 idle bench checks for Phases 2 and 3 passed. The 32UE release/recovery and live-call checks remain open.
 
 ## Goal
 
@@ -115,12 +115,22 @@ Exit (bench): unplug the car side (rig) → phone released within ~10 s and play
 its own speaker; reconnect within ~10 s of the rig returning. Same for the 32UE
 releasing the rig when the phone goes away.
 
+Bench result (2026-12-03, Pixel 9 Pro and fake-car rig): the S31 released the phone about
+10 s after the rig was blocked and reconnected about 7 s after it returned. The reverse
+direction (32UE releasing the car after phone loss) still needs implementation and testing.
+Evidence for these idle tests: sibling evidence directory, phase0/adaptive_run{1,2}.log.
+The logs identify the test build as a0b872e-dirty-test-exp; the handoff associates it with 9c7b185.
+
 ### Phase 3: "car only" = music only
 
 - wanted = A2DP → connect A2DP only; if HFP is up and no call, drop it.
 - Inbound HFP from the phone: handled per Phase 0 (refuse, or accept then drop).
 
 Exit: with the Lark TX off, music plays in the car and calls ring and stay on the phone.
+
+Bench result (same setup): forcing mic_off with no call active dropped HFP after about
+10 s while A2DP stayed connected. Forcing mic_on restored HFP in about 2.5 s. The
+handoff reports no crashes in these runs. Incoming-call routing still needs a call test.
 
 ### Phase 4: "car + live mic" = headset, with the 15 s rule
 
