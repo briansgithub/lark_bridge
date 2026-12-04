@@ -150,6 +150,8 @@ static void add_bt(bridge_json_t *json, bool with_peer)
     bridge_json_u32(json, "a2dp_rx", bt.a2dp_rx_packets);
     bridge_json_u32(json, "a2dp_bytes", bt.a2dp_rx_bytes);
     bridge_json_bool(json, "hfp_audio", bt.hfp_audio_connected);
+    bridge_json_u32(json, "recycles", bt.recycles);
+    bridge_json_u32(json, "conn_exists", bt.conn_exists);
     bridge_json_bool(json, "avrcp", bt.avrcp_connected);
     bridge_json_bool(json, "peer_bound", bt.peer_bound);
     bridge_json_u32(json, "intentional_disconn_count", (uint32_t)bt.intentional_disconn_count);

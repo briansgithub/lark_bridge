@@ -18,6 +18,12 @@ UINT32 larkbridge_conn_exists_count(void)
     return s_lb_conn_exists;
 }
 
+/* Test images only: pretend that many pages hit 0x0b, to exercise the recycle path. */
+void larkbridge_conn_exists_inject(UINT32 count)
+{
+    s_lb_conn_exists += count;
+}
+
 BOOLEAN __wrap_l2c_link_hci_conn_comp(UINT8 status, UINT16 handle, BD_ADDR p_bda)
 {
     if (status == HCI_ERR_CONNECTION_EXISTS) {

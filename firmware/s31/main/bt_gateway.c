@@ -810,10 +810,15 @@ static atomic_bool s_test_recycle_requested;
 
 /* bt_extra/lb_acl_watch.c: outgoing pages that failed with HCI 0x0b. */
 uint32_t larkbridge_conn_exists_count(void);
+void larkbridge_conn_exists_inject(uint32_t count);
+
+/* Local stack recycles since boot (any cause), for soak and car-log checks. */
+static atomic_uint s_bt_recycles;
 
 static esp_err_t recycle_bt_stack(void)
 {
     ESP_LOGW(TAG, "recycling local BT stack to clear wedged ACL/L2CAP state");
+    atomic_fetch_add_explicit(&s_bt_recycles, 1U, memory_order_relaxed);
     s31_gateway_set_bt_ready(false);
     atomic_store_explicit(&s_hfp_audio_connected, false, memory_order_release);
     atomic_store_explicit(&s_avrcp_connected, false, memory_order_release);
@@ -1300,6 +1305,8 @@ void s31_bt_get_status(s31_bt_status_t *status)
         (uint32_t)atomic_load_explicit(&s_a2dp_rx_packets, memory_order_relaxed);
     status->a2dp_rx_bytes = (uint32_t)atomic_load_explicit(&s_a2dp_rx_bytes, memory_order_relaxed);
     status->hfp_audio_connected = atomic_load(&s_hfp_audio_connected);
+    status->recycles = atomic_load_explicit(&s_bt_recycles, memory_order_relaxed);
+    status->conn_exists = larkbridge_conn_exists_count();
     status->avrcp_connected = atomic_load(&s_avrcp_connected);
     status->hfp_profile_ready = atomic_load(&s_hfp_profile_ready);
     status->a2dp_profile_ready = atomic_load(&s_a2dp_profile_ready);
@@ -1328,6 +1335,12 @@ bool s31_bt_test_fault(const char *kind)
     } else if (strcmp(kind, "bt_recycle") == 0) {
         atomic_store_explicit(&s_test_recycle_requested, true, memory_order_release);
         ESP_LOGW(TAG, "TEST: requested local BT stack recycle");
+        return true;
+    } else if (strcmp(kind, "conn_exists") == 0) {
+        /* Same as a full page of 0x0b; recycles only if no profile is really up. */
+        larkbridge_conn_exists_inject(S31_BT_CONN_EXISTS_RECYCLE);
+        ESP_LOGW(TAG, "TEST: injected %u connection-exists page results",
+                 (unsigned int)S31_BT_CONN_EXISTS_RECYCLE);
         return true;
     } else if (strcmp(kind, "hfp_hold") == 0) {
         esp_bd_addr_t peer;

@@ -24,6 +24,8 @@ typedef struct {
     uint32_t a2dp_rx_packets; /* sink data callbacks since boot; wraps */
     uint32_t a2dp_rx_bytes;   /* decoded PCM bytes since boot; wraps */
     bool hfp_audio_connected;
+    uint32_t recycles;     /* local stack recycles since boot */
+    uint32_t conn_exists;  /* pages that failed with HCI 0x0b since boot */
     bool avrcp_connected;
     bool hfp_profile_ready;
     bool a2dp_profile_ready;
