@@ -209,6 +209,7 @@ static void build_stats(bridge_json_t *json, char *buffer, const char *type)
     bridge_json_str(json, "wanted", s31_presence_name(presence.wanted));
     bridge_json_u32(json, "grace_ms", presence.grace_ms);
     bridge_json_u32(json, "changes", presence.changes);
+    bridge_json_u32(json, "beeps", s31_audio_router_beeps_played());
     bridge_json_object_end(json);
     add_route(json, &gateway);
     add_bt(json, false);

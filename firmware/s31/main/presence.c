@@ -5,6 +5,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 
+#include "audio_router.h"
 #include "gateway_state.h"
 #include "link_uart.h"
 #include "uac_lark.h"
@@ -68,6 +69,7 @@ static void presence_task(void *context)
                      after.mic_live ? "live" : "off");
         }
         if (events & S31_PRESENCE_EV_GRACE_START) {
+            s31_audio_router_beep(S31_ALERT_BEEP_HZ, S31_ALERT_BEEP_MS);
             ESP_LOGW(TAG, "mic lost in a call: %u ms until the call would move to the phone",
                      (unsigned)s31_presence_grace_remaining_ms(&after, in.now_ms));
         }

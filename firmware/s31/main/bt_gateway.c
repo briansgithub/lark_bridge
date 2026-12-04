@@ -1338,6 +1338,10 @@ bool s31_bt_test_fault(const char *kind)
             ESP_LOGW(TAG, "TEST: HFP hold on; disconnect %s", esp_err_to_name(result));
         }
         return true;
+    } else if (strcmp(kind, "beep") == 0) {
+        s31_audio_router_beep(S31_ALERT_BEEP_HZ, S31_ALERT_BEEP_MS);
+        ESP_LOGW(TAG, "TEST: alert beep");
+        return true;
     } else if (strcmp(kind, "mic_off") == 0 || strcmp(kind, "mic_on") == 0 ||
                strcmp(kind, "mic_auto") == 0) {
         s31_presence_test_force_mic(kind[5] == 'f' ? 0 : kind[5] == 'n' ? 1 : -1);

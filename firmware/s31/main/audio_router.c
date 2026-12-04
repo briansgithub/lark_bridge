@@ -6,6 +6,7 @@
 #include <string.h>
 
 #include "audio_convert.h"
+#include "beep.h"
 #include "bridge_ring.h"
 #include "driver/i2s_std.h"
 #include "esp_heap_caps.h"
@@ -63,6 +64,10 @@ static atomic_uint_fast32_t s_write_errors;
 static atomic_uint_fast32_t s_underruns;
 static atomic_uint_fast32_t s_overruns;
 static uint32_t s_uplink_consec_underruns;
+/* Alert beep request: duration in ms (0 = none) and pitch; consumed by the writer. */
+static atomic_uint_fast32_t s_beep_request_ms;
+static atomic_uint_fast32_t s_beep_hz;
+static atomic_uint_fast32_t s_beeps_played;
 #if CONFIG_LARKBRIDGE_TEST_IMAGE
 /* Test-image stage-isolation tone at I2S-out: 0 Hz means off. */
 static atomic_uint_fast32_t s_tone_hz;
@@ -111,6 +116,7 @@ static void i2s_writer_task(void *argument)
     int16_t reference[I2S_BLOCK_FRAMES / 3U];
     bool writer_ready = false;
     bridge_route_t previous_route = BRIDGE_ROUTE_SILENCE;
+    s31_beep_t beep = {0};
 #if CONFIG_LARKBRIDGE_TEST_IMAGE
     float tone_phase = 0.0f;
 #endif
@@ -159,6 +165,16 @@ static void i2s_writer_task(void *argument)
             fill_test_tone((int16_t *)block, I2S_BLOCK_FRAMES, &tone_phase, tone_hz);
         }
 #endif
+        uint32_t beep_ms = (uint32_t)atomic_exchange_explicit(&s_beep_request_ms, 0U,
+                                                               memory_order_acq_rel);
+        if (beep_ms != 0U) {
+            s31_beep_start(&beep, (uint32_t)atomic_load(&s_beep_hz), beep_ms,
+                           S31_ALERT_BEEP_DBFS, S31_AUDIO_SAMPLE_RATE_HZ);
+            atomic_fetch_add_explicit(&s_beeps_played, 1U, memory_order_relaxed);
+        }
+        if (beep.total_frames != 0U) {
+            s31_beep_mix(&beep, (int16_t *)block, I2S_BLOCK_FRAMES);
+        }
         esp_err_t result = i2s_channel_write(s_i2s_tx, block, sizeof(block), &bytes_written, 1000U);
 #if CONFIG_LARKBRIDGE_TEST_IMAGE
         if (result == ESP_OK && bytes_written == sizeof(block)) {
@@ -615,6 +631,17 @@ void s31_audio_router_get_stats(s31_audio_stats_t *stats)
     stats->write_errors = (uint32_t)atomic_load_explicit(&s_write_errors, memory_order_relaxed);
     stats->underruns = (uint32_t)atomic_load_explicit(&s_underruns, memory_order_relaxed);
     stats->overruns = (uint32_t)atomic_load_explicit(&s_overruns, memory_order_relaxed);
+}
+
+void s31_audio_router_beep(uint32_t hz, uint32_t ms)
+{
+    atomic_store(&s_beep_hz, hz);
+    atomic_store_explicit(&s_beep_request_ms, ms, memory_order_release);
+}
+
+uint32_t s31_audio_router_beeps_played(void)
+{
+    return (uint32_t)atomic_load_explicit(&s_beeps_played, memory_order_relaxed);
 }
 
 bool s31_audio_router_set_test_tone(uint32_t hz, int32_t dbfs, bool routed)

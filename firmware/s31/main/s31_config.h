@@ -61,6 +61,10 @@ enum {
      * phone finish connecting) and drops repeat at most this often. */
     S31_PRESENCE_DROP_SETTLE_MS = 3000,
     S31_PRESENCE_DROP_RETRY_MS = 5000,
+    /* Mic lost in a call: one alert beep on the car speakers. */
+    S31_ALERT_BEEP_HZ = 880,
+    S31_ALERT_BEEP_MS = 400,
+    S31_ALERT_BEEP_DBFS = -12,
 };
 
 #define S31_BT_DEVICE_NAME "LarkBridge"

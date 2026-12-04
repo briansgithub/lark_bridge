@@ -16,6 +16,9 @@ typedef struct {
 
 esp_err_t s31_audio_router_init(void);
 void s31_audio_router_set_route(bridge_route_t route);
+/* Mix a short alert tone into the car output (any route). */
+void s31_audio_router_beep(uint32_t hz, uint32_t ms);
+uint32_t s31_audio_router_beeps_played(void);
 void s31_audio_router_set_uplink_ready(bool ready);
 void s31_audio_router_set_hfp_rate(uint32_t sample_rate_hz);
 void s31_audio_router_set_a2dp_rate(uint32_t sample_rate_hz);
