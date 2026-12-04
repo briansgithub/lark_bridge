@@ -4,6 +4,7 @@
 #include <string.h>
 
 #include "esp_hf_ag_api.h"
+#include "freertos/FreeRTOS.h"
 #include "esp_log.h"
 #include "output_bluetooth.h"
 #include "output_peer_store.h"
@@ -13,6 +14,8 @@ static const char *TAG = "output_hfp_ag";
 static bool s_enabled = true;
 static atomic_bool s_slc_up;
 static atomic_bool s_initialized;
+static portMUX_TYPE s_peer_mux = portMUX_INITIALIZER_UNLOCKED;
+static esp_bd_addr_t s_slc_peer;
 
 void output_hfp_ag_load_setting(void)
 {
@@ -56,6 +59,9 @@ static void hfp_ag_callback(esp_hf_cb_event_t event, esp_hf_cb_param_t *param)
                  param->conn_stat.remote_bda[4], param->conn_stat.remote_bda[5], (int)state,
                  (unsigned long)param->conn_stat.peer_feat);
         if (state == ESP_HF_CONNECTION_STATE_SLC_CONNECTED) {
+            portENTER_CRITICAL(&s_peer_mux);
+            memcpy(s_slc_peer, param->conn_stat.remote_bda, sizeof(s_slc_peer));
+            portEXIT_CRITICAL(&s_peer_mux);
             output_bluetooth_note_hfp_peer(param->conn_stat.remote_bda, true);
         } else if (state == ESP_HF_CONNECTION_STATE_DISCONNECTED) {
             output_bluetooth_note_hfp_peer(param->conn_stat.remote_bda, false);
@@ -148,6 +154,19 @@ esp_err_t output_hfp_ag_init(void)
         ESP_LOGW(TAG, "HFP Audio Gateway init failed: %s", esp_err_to_name(error));
     }
     return error;
+}
+
+void output_hfp_ag_disconnect(void)
+{
+    if (!atomic_load_explicit(&s_initialized, memory_order_acquire) || !output_hfp_ag_slc_up()) {
+        return;
+    }
+    esp_bd_addr_t peer;
+    portENTER_CRITICAL(&s_peer_mux);
+    memcpy(peer, s_slc_peer, sizeof(peer));
+    portEXIT_CRITICAL(&s_peer_mux);
+    esp_err_t error = esp_hf_ag_slc_disconnect(peer);
+    ESP_LOGI(TAG, "HFP AG service-level disconnect requested: %s", esp_err_to_name(error));
 }
 
 void output_hfp_ag_connect(const uint8_t address[6])

@@ -19,5 +19,7 @@ esp_err_t output_hfp_ag_init(void);
  * Harmless when the peer has no hands-free role (SDP fails, nothing else). */
 void output_hfp_ag_connect(const uint8_t address[6]);
 bool output_hfp_ag_slc_up(void);
+/* Drop the current service level connection, if any (pairing mode clears the way). */
+void output_hfp_ag_disconnect(void);
 
 #endif

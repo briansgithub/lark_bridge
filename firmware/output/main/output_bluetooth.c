@@ -904,6 +904,16 @@ static void handle_connected(const bt_event_t *event, uint32_t current_ms) {
         (void)esp_a2d_source_disconnect((uint8_t *)event->address);
         return;
     }
+    if (pairing_open() && saved_peer_matches(event->address)) {
+        ESP_LOGI(TAG, "pairing mode: refusing saved sink " ADDR_FMT " (waiting for a new one)",
+                 ADDR_ARGS(event->address));
+        (void)esp_a2d_source_disconnect((uint8_t *)event->address);
+        if (s_state == BT_STATE_CONNECTING) {
+            s_state = BT_STATE_WAITING;
+            s_next_action_ms = current_ms + PAIRING_RETRY_MS;
+        }
+        return;
+    }
     if (!saved_peer_allows(event->address)) {
         ESP_LOGW(TAG, "rejecting connection from a peer other than the saved sink");
         (void)esp_a2d_source_disconnect((uint8_t *)event->address);
@@ -1112,6 +1122,10 @@ static void enter_pairing(uint32_t current_ms, const char *why)
     atomic_store_explicit(&s_pairing_deadline_ms, current_ms + PAIRING_WINDOW_MS,
                           memory_order_release);
     atomic_store_explicit(&s_pairing_open, true, memory_order_release);
+    portENTER_CRITICAL(&s_saved_peer_mux);
+    s_hfp_peer_valid = false;   /* do not re-open A2DP to the car we are leaving */
+    portEXIT_CRITICAL(&s_saved_peer_mux);
+    output_hfp_ag_disconnect();
     drop_active_link(current_ms);
     if (s_state == BT_STATE_WAITING) {
         s_next_action_ms = current_ms;
@@ -1210,6 +1224,16 @@ static void handle_hfp_peer(const bt_event_t *event, uint32_t current_ms)
     }
     portEXIT_CRITICAL(&s_saved_peer_mux);
     if (!connected) {
+        return;
+    }
+    if (pairing_open() && saved_peer_matches(event->address)) {
+        /* Pairing mode is for a new car: a saved car reconnecting must not end it. */
+        portENTER_CRITICAL(&s_saved_peer_mux);
+        s_hfp_peer_valid = false;
+        portEXIT_CRITICAL(&s_saved_peer_mux);
+        ESP_LOGI(TAG, "pairing mode: dropping hands-free from saved car " ADDR_FMT,
+                 ADDR_ARGS(event->address));
+        output_hfp_ag_disconnect();
         return;
     }
     if (s_state == BT_STATE_CONNECTED || s_state == BT_STATE_DISCONNECTING) {
