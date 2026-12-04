@@ -15,6 +15,15 @@ static const char *TAG = "s31_presence";
 static portMUX_TYPE s_mux = portMUX_INITIALIZER_UNLOCKED;
 static s31_presence_t s_model;
 static uint32_t s_changes;
+#if CONFIG_LARKBRIDGE_TEST_IMAGE
+static volatile int s_test_mic = -1;
+
+void s31_presence_test_force_mic(int forced)
+{
+    s_test_mic = forced;
+    ESP_LOGW(TAG, "TEST: mic signal %s", forced < 0 ? "from the Lark" : forced ? "forced on" : "forced off");
+}
+#endif
 
 static uint32_t now_ms(void)
 {
@@ -35,6 +44,11 @@ static void presence_task(void *context)
             .call_active = gateway.session.call_active,
             .now_ms = now_ms(),
         };
+#if CONFIG_LARKBRIDGE_TEST_IMAGE
+        if (s_test_mic >= 0) {
+            in.mic_signal = s_test_mic != 0;
+        }
+#endif
         bool car_before;
         bool mic_before;
         uint32_t events;
@@ -61,10 +75,11 @@ static void presence_task(void *context)
             ESP_LOGI(TAG, "mic grace cancelled");
         }
         if (events & S31_PRESENCE_EV_GRACE_EXPIRED) {
-            ESP_LOGW(TAG, "mic grace expired: would drop HFP (observe only)");
+            ESP_LOGW(TAG, "mic grace expired: call moves to the phone");
         }
         if (events & S31_PRESENCE_EV_WANTED_CHANGED) {
-            ESP_LOGI(TAG, "wanted profiles: %s (observe only)", s31_presence_name(after.wanted));
+            ESP_LOGI(TAG, "wanted profiles: %s%s", s31_presence_name(after.wanted),
+                     CONFIG_LARKBRIDGE_S31_ADAPTIVE_PROFILES ? "" : " (observe only)");
         }
     }
 }
@@ -76,6 +91,14 @@ esp_err_t s31_presence_start(void)
         return ESP_ERR_NO_MEM;
     }
     return ESP_OK;
+}
+
+s31_presence_profiles_t s31_presence_wanted(void)
+{
+    portENTER_CRITICAL(&s_mux);
+    s31_presence_profiles_t wanted = s_model.wanted;
+    portEXIT_CRITICAL(&s_mux);
+    return wanted;
 }
 
 void s31_presence_get_stats(s31_presence_stats_t *stats)

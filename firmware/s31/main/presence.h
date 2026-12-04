@@ -19,3 +19,8 @@ typedef struct {
 
 esp_err_t s31_presence_start(void);
 void s31_presence_get_stats(s31_presence_stats_t *stats);
+s31_presence_profiles_t s31_presence_wanted(void);
+#if CONFIG_LARKBRIDGE_TEST_IMAGE
+/* -1 = real detector, 0 = force no signal, 1 = force signal. */
+void s31_presence_test_force_mic(int forced);
+#endif

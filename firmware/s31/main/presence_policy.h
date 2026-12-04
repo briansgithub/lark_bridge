@@ -164,6 +164,31 @@ static inline uint32_t s31_presence_update(s31_presence_t *p, const s31_presence
     return events;
 }
 
+/* What the reconnect worker should do with the phone link for `wanted`. */
+typedef struct {
+    bool page_hfp;
+    bool page_a2dp;
+    bool drop_hfp;
+    bool drop_a2dp;
+} s31_presence_gate_t;
+
+/* acl_up_ms: how long the phone ACL has been up (0 if down); hfp_up_ms: how long
+ * HFP has been connected (0 if not). */
+static inline s31_presence_gate_t s31_presence_gate(s31_presence_profiles_t wanted,
+                                                    uint32_t acl_up_ms, bool hfp_up,
+                                                    uint32_t hfp_up_ms, bool a2dp_up)
+{
+    s31_presence_gate_t gate;
+    bool held = acl_up_ms < (uint32_t)S31_PRESENCE_INBOUND_HOLD_MS;
+    gate.page_a2dp = wanted != S31_PRESENCE_NONE;
+    gate.page_hfp = wanted == S31_PRESENCE_A2DP_HFP;
+    gate.drop_hfp = hfp_up && !gate.page_hfp &&
+                    hfp_up_ms >= (uint32_t)S31_PRESENCE_DROP_SETTLE_MS &&
+                    (wanted != S31_PRESENCE_NONE || !held);
+    gate.drop_a2dp = a2dp_up && !gate.page_a2dp && !held;
+    return gate;
+}
+
 static inline const char *s31_presence_name(s31_presence_profiles_t wanted)
 {
     switch (wanted) {

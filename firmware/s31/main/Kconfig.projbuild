@@ -72,6 +72,14 @@ config LARKBRIDGE_STATS_PERIOD_MS
     range 200 60000
     default 1000
 
+config LARKBRIDGE_S31_ADAPTIVE_PROFILES
+    bool "Offer the phone only the profiles that are usable"
+    default y
+    help
+        Car + live Lark mic: A2DP + HFP. Car only: A2DP. No car: nothing.
+        When off, the presence model still runs and reports, but the phone
+        link always pages both profiles (previous behaviour).
+
 config LARKBRIDGE_S31_DISABLE_SNIFF
     bool "Keep the phone ACL out of sniff/hold/park"
     default y

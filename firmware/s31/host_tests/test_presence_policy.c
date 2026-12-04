@@ -165,8 +165,38 @@ static int run(uint32_t start)
     return 0;
 }
 
+static int gate_tests(void)
+{
+    s31_presence_gate_t g;
+    g_start = 0U;
+
+    /* Headset wanted: page both, drop nothing. */
+    g = s31_presence_gate(S31_PRESENCE_A2DP_HFP, 100000U, true, 100000U, true);
+    CHECK(g.page_hfp && g.page_a2dp && !g.drop_hfp && !g.drop_a2dp);
+
+    /* Car only: never page HFP; drop it once it has settled. */
+    g = s31_presence_gate(S31_PRESENCE_A2DP, 500U, false, 0U, false);
+    CHECK(!g.page_hfp && g.page_a2dp && !g.drop_hfp && !g.drop_a2dp);
+    g = s31_presence_gate(S31_PRESENCE_A2DP, 500U, true, 2999U, true);
+    CHECK(!g.drop_hfp);
+    g = s31_presence_gate(S31_PRESENCE_A2DP, 500U, true, 3000U, true);
+    CHECK(g.drop_hfp && !g.drop_a2dp); /* no inbound hold for HFP when a car is there */
+
+    /* No car: page nothing; an inbound phone is kept 60 s for the 32UE to find the car. */
+    g = s31_presence_gate(S31_PRESENCE_NONE, 59999U, true, 59999U, true);
+    CHECK(!g.page_hfp && !g.page_a2dp && !g.drop_hfp && !g.drop_a2dp);
+    g = s31_presence_gate(S31_PRESENCE_NONE, 60000U, true, 60000U, true);
+    CHECK(g.drop_hfp && g.drop_a2dp);
+    g = s31_presence_gate(S31_PRESENCE_NONE, 60000U, false, 0U, false);
+    CHECK(!g.drop_hfp && !g.drop_a2dp);
+    return 0;
+}
+
 int main(void)
 {
+    if (gate_tests()) {
+        return 1;
+    }
     const uint32_t starts[] = {0U, 123456U, UINT32_MAX - 30000U, UINT32_MAX - 100U};
     for (unsigned int i = 0; i < sizeof(starts) / sizeof(starts[0]); ++i) {
         if (run(starts[i])) {

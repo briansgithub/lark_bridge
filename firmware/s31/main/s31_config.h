@@ -51,6 +51,13 @@ enum {
     /* After a mid-call drop the phone's call state is invisible (it lives on
      * HFP), so HFP only returns once the mic has been live this long. */
     S31_PRESENCE_REARM_MS = 60000,
+    /* A phone that connects while no car is present is kept this long, so the
+     * 32UE can bring the car up (it pages the car when it sees a phone). */
+    S31_PRESENCE_INBOUND_HOLD_MS = 60000,
+    /* An unwanted profile must be up this long before we drop it (lets the
+     * phone finish connecting) and drops repeat at most this often. */
+    S31_PRESENCE_DROP_SETTLE_MS = 3000,
+    S31_PRESENCE_DROP_RETRY_MS = 5000,
 };
 
 #define S31_BT_DEVICE_NAME "LarkBridge"

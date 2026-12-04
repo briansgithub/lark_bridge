@@ -65,7 +65,8 @@ typedef enum {
     BRIDGE_READY_UAC = 1U << 3,
     BRIDGE_READY_AEC = 1U << 4,
     BRIDGE_READY_PEER = 1U << 5,
-    BRIDGE_READY_AUDIO = 1U << 6
+    BRIDGE_READY_AUDIO = 1U << 6,
+    BRIDGE_READY_PHONE = 1U << 7 /* S31: a phone profile (A2DP or HFP) is up */
 } bridge_ready_flag_t;
 
 typedef enum {

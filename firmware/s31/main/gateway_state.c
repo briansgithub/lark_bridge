@@ -180,6 +180,7 @@ uint8_t s31_gateway_ready_flags(void)
     if (snapshot.session.lark_present) flags |= BRIDGE_READY_UAC;
     if (snapshot.session.aec_ready) flags |= BRIDGE_READY_AEC;
     if (snapshot.output_link_alive) flags |= BRIDGE_READY_PEER;
+    if (snapshot.session.a2dp_up || snapshot.session.hfp_up) flags |= BRIDGE_READY_PHONE;
     if (snapshot.bt_stack_ready && snapshot.i2s_ready && snapshot.uart_ready &&
         snapshot.output_link_alive) {
         flags |= BRIDGE_READY_AUDIO;

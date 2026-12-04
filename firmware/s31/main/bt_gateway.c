@@ -24,6 +24,7 @@
 #include "freertos/task.h"
 #include "gateway_state.h"
 #include "media_meta_cache.h"
+#include "presence.h"
 #include "s31_peer_store.h"
 #include "reconnect_timer.h"
 #include "s31_config.h"
@@ -874,6 +875,55 @@ static esp_err_t recycle_bt_stack(void)
     return ESP_OK;
 }
 
+#if CONFIG_LARKBRIDGE_S31_ADAPTIVE_PROFILES
+/* Plan-adaptive-profiles Phases 2-3: page only the wanted profiles and drop the
+ * unwanted ones. Unwanted profiles that are down are reported as "up" to the
+ * rest of the worker so it never pages them. Local drops end the ACL with HCI
+ * 0x16 (local host), which never counts as a user-disconnect strike. */
+static void adaptive_profiles_step(bool *hfp_up, bool *hfp_down, bool *a2dp_up, bool *a2dp_down,
+                                   bool *hfp_was_up, uint32_t *hfp_up_since_ms,
+                                   uint32_t *next_drop_ms, uint32_t current_ms)
+{
+    if (*hfp_up && !*hfp_was_up) {
+        *hfp_up_since_ms = current_ms;
+    }
+    *hfp_was_up = *hfp_up;
+
+    uint32_t acl_up_ms = 0U;
+    portENTER_CRITICAL(&s_disconn_mux);
+    if (s_disconn.connected) {
+        acl_up_ms = current_ms - s_disconn.connected_since_ms;
+    }
+    portEXIT_CRITICAL(&s_disconn_mux);
+
+    s31_presence_profiles_t wanted = s31_presence_wanted();
+    s31_presence_gate_t gate = s31_presence_gate(
+        wanted, acl_up_ms, *hfp_up, *hfp_up ? current_ms - *hfp_up_since_ms : 0U, *a2dp_up);
+
+    esp_bd_addr_t peer;
+    if ((gate.drop_hfp || gate.drop_a2dp) && (int32_t)(current_ms - *next_drop_ms) >= 0 &&
+        upstream_snapshot(peer)) {
+        *next_drop_ms = current_ms + S31_PRESENCE_DROP_RETRY_MS;
+        if (gate.drop_hfp) {
+            ESP_LOGI(TAG, "adaptive: wanted %s, dropping HFP: %s", s31_presence_name(wanted),
+                     esp_err_to_name(esp_hf_client_disconnect(peer)));
+        }
+        if (gate.drop_a2dp) {
+            ESP_LOGI(TAG, "adaptive: wanted %s, dropping A2DP: %s", s31_presence_name(wanted),
+                     esp_err_to_name(esp_a2d_sink_disconnect(peer)));
+        }
+    }
+    if (!gate.page_hfp && *hfp_down) {
+        *hfp_up = true;
+        *hfp_down = false;
+    }
+    if (!gate.page_a2dp && *a2dp_down) {
+        *a2dp_up = true;
+        *a2dp_down = false;
+    }
+}
+#endif
+
 static void reconnect_worker(void *context)
 {
     uint32_t started_ms = now_ms();
@@ -894,6 +944,11 @@ static void reconnect_worker(void *context)
         .name = "A2DP", .completions = &s_a2dp_connection_completions,
         .connect = esp_a2d_sink_connect, .disconnect = esp_a2d_sink_disconnect,
     };
+#if CONFIG_LARKBRIDGE_S31_ADAPTIVE_PROFILES
+    bool hfp_was_up = false;
+    uint32_t hfp_up_since_ms = 0U;
+    uint32_t next_drop_ms = started_ms;
+#endif
     (void)context;
 
     for (;;) {
@@ -915,6 +970,10 @@ static void reconnect_worker(void *context)
         }
 #endif
         bool a2dp_down = a2dp_state == ESP_A2D_CONNECTION_STATE_DISCONNECTED;
+#if CONFIG_LARKBRIDGE_S31_ADAPTIVE_PROFILES
+        adaptive_profiles_step(&hfp_up, &hfp_down, &a2dp_up, &a2dp_down, &hfp_was_up,
+                               &hfp_up_since_ms, &next_drop_ms, current_ms);
+#endif
         bool both_down = hfp_down && a2dp_down;
 
         bool force_recycle = false;
@@ -1246,6 +1305,10 @@ bool s31_bt_test_fault(const char *kind)
             esp_err_t result = esp_hf_client_disconnect(peer);
             ESP_LOGW(TAG, "TEST: HFP hold on; disconnect %s", esp_err_to_name(result));
         }
+        return true;
+    } else if (strcmp(kind, "mic_off") == 0 || strcmp(kind, "mic_on") == 0 ||
+               strcmp(kind, "mic_auto") == 0) {
+        s31_presence_test_force_mic(kind[5] == 'f' ? 0 : kind[5] == 'n' ? 1 : -1);
         return true;
     } else if (strcmp(kind, "hfp_release") == 0) {
         atomic_store_explicit(&s_test_hfp_hold, false, memory_order_release);
