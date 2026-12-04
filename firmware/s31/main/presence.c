@@ -17,6 +17,8 @@ static const char *TAG = "s31_presence";
 static portMUX_TYPE s_mux = portMUX_INITIALIZER_UNLOCKED;
 static s31_presence_t s_model;
 static uint32_t s_changes;
+static bool s_beeped;
+static uint32_t s_last_beep_ms;
 #if CONFIG_LARKBRIDGE_TEST_IMAGE
 static volatile int s_test_mic = -1;
 
@@ -74,9 +76,16 @@ static void presence_task(void *context)
                      after.mic_live ? "live" : "off");
         }
         if (events & S31_PRESENCE_EV_GRACE_START) {
-            s31_audio_router_beep(S31_ALERT_BEEP_HZ, S31_ALERT_BEEP_MS);
-            ESP_LOGW(TAG, "mic lost in a call: %u ms until the call would move to the phone",
-                     (unsigned)s31_presence_grace_remaining_ms(&after, in.now_ms));
+            bool beep = !s_beeped || (uint32_t)(in.now_ms - s_last_beep_ms) >=
+                                         (uint32_t)S31_ALERT_BEEP_MIN_GAP_MS;
+            if (beep) {
+                s31_audio_router_beep(S31_ALERT_BEEP_HZ, S31_ALERT_BEEP_MS);
+                s_beeped = true;
+                s_last_beep_ms = in.now_ms;
+            }
+            ESP_LOGW(TAG, "mic lost in a call: %u ms until the call would move to the phone%s",
+                     (unsigned)s31_presence_grace_remaining_ms(&after, in.now_ms),
+                     beep ? "" : " (beep skipped: one per minute)");
         }
         if (events & S31_PRESENCE_EV_GRACE_CANCEL) {
             ESP_LOGI(TAG, "mic grace cancelled");

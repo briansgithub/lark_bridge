@@ -70,6 +70,8 @@ enum {
     S31_ALERT_BEEP_HZ = 880,
     S31_ALERT_BEEP_MS = 400,
     S31_ALERT_BEEP_DBFS = -12,
+    /* A flaky mic in a call must not beep every few seconds: one beep per minute. */
+    S31_ALERT_BEEP_MIN_GAP_MS = 60000,
 };
 
 #define S31_BT_DEVICE_NAME "LarkBridge"
