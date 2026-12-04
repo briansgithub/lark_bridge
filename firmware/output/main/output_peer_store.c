@@ -10,6 +10,41 @@
 #define LIST_KEY "peer_list"
 #define AVRC_SDP_KEY "avrc_sdp"
 
+esp_err_t output_peer_store_load_u8(const char *key, uint8_t *value) {
+    nvs_handle_t handle;
+    uint8_t stored = 0U;
+    esp_err_t error = nvs_open(STORE_NAMESPACE, NVS_READONLY, &handle);
+    if (error == ESP_ERR_NVS_NOT_FOUND) {
+        return ESP_OK;
+    }
+    if (error != ESP_OK) {
+        return error;
+    }
+    error = nvs_get_u8(handle, key, &stored);
+    nvs_close(handle);
+    if (error == ESP_ERR_NVS_NOT_FOUND) {
+        return ESP_OK;
+    }
+    if (error == ESP_OK) {
+        *value = stored;
+    }
+    return error;
+}
+
+esp_err_t output_peer_store_save_u8(const char *key, uint8_t value) {
+    nvs_handle_t handle;
+    esp_err_t error = nvs_open(STORE_NAMESPACE, NVS_READWRITE, &handle);
+    if (error != ESP_OK) {
+        return error;
+    }
+    error = nvs_set_u8(handle, key, value);
+    if (error == ESP_OK) {
+        error = nvs_commit(handle);
+    }
+    nvs_close(handle);
+    return error;
+}
+
 esp_err_t output_peer_store_load_avrc_sdp(uint8_t *mode) {
     nvs_handle_t handle;
     uint8_t value = 0U;

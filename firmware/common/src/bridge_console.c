@@ -28,6 +28,8 @@ static const command_spec_t COMMANDS[] = {
     {"forget_sink", BRIDGE_CMD_FORGET_SINK, 1U, 1U},
     /* avrc_sdp [13|16] */
     {"avrc_sdp", BRIDGE_CMD_AVRC_SDP, 0U, 1U},
+    /* hfp_ag [0|1] */
+    {"hfp_ag", BRIDGE_CMD_HFP_AG, 0U, 1U},
 };
 
 const char *bridge_console_command_name(bridge_console_command_t command)

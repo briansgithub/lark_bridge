@@ -23,6 +23,7 @@
 #include "output_avrcp_meta.h"
 #include "output_bluetooth.h"
 #include "output_control.h"
+#include "output_hfp_ag.h"
 #include "output_peer_store.h"
 #include "sdkconfig.h"
 
@@ -141,6 +142,8 @@ static void add_peer(bridge_json_t *json)
     bridge_json_bool(json, "connected", output_bluetooth_peer_connected());
     bridge_json_bool(json, "streaming", output_bluetooth_audio_streaming());
     bridge_json_u32(json, "avrc_sdp", output_bluetooth_avrc_sdp_mode());
+    bridge_json_bool(json, "hfp_ag", output_hfp_ag_enabled());
+    bridge_json_bool(json, "hfp_slc", output_hfp_ag_slc_up());
     bridge_json_bool(json, "peer_saved", result == ESP_OK && found);
     if (result == ESP_OK && found) {
         char address[18];
@@ -172,6 +175,7 @@ static void build_stats(bridge_json_t *json, char *buffer, const char *type)
     bridge_json_bool(json, "stack", output_bluetooth_stack_ready());
     bridge_json_bool(json, "connected", output_bluetooth_peer_connected());
     bridge_json_bool(json, "streaming", output_bluetooth_audio_streaming());
+    bridge_json_bool(json, "hfp_slc", output_hfp_ag_slc_up());
     bridge_json_object_end(json);
     {
         output_avrcp_meta_stats_t meta;
@@ -666,6 +670,30 @@ static void handle_line(const char *line)
         emit(s_console_record, &json);
         if (change) {
             /* The SDP record is built at AV registration: apply on a clean boot. */
+            vTaskDelay(pdMS_TO_TICKS(150U));
+            esp_restart();
+        }
+        break;
+    }
+    case BRIDGE_CMD_HFP_AG: {
+        uint32_t on = output_hfp_ag_enabled() ? 1U : 0U;
+        if (request.argc == 1U && !bridge_console_parse_u32(request.argv[0], 0U, 1U, &on)) {
+            respond_error("hfp_ag", "bad_args");
+            break;
+        }
+        bool change = (on != 0U) != output_hfp_ag_enabled();
+        if (change && output_peer_store_save_u8("hfp_ag", (uint8_t)on) != ESP_OK) {
+            respond_error("hfp_ag", "nvs");
+            break;
+        }
+        bridge_json_begin(&json, s_console_record, RECORD_BYTES, "resp");
+        add_identity(&json);
+        bridge_json_str(&json, "cmd", "hfp_ag");
+        bridge_json_bool(&json, "ok", true);
+        bridge_json_u32(&json, "on", on);
+        bridge_json_bool(&json, "rebooting", change);
+        emit(s_console_record, &json);
+        if (change) {
             vTaskDelay(pdMS_TO_TICKS(150U));
             esp_restart();
         }

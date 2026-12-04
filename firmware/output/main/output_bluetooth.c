@@ -15,6 +15,7 @@
 #include "output_audio.h"
 #include "output_avrcp_meta.h"
 #include "output_control.h"
+#include "output_hfp_ag.h"
 #include "output_peer_store.h"
 #include "output_sink_policy.h"
 
@@ -34,7 +35,8 @@
 #define MEDIA_ACK_TIMEOUT_MS 1500U
 #define MEDIA_ACK_MAX_TIMEOUTS 3U
 /* Car UX feature 2: dual pairing mode (discoverable + CoD-filtered inquiry). */
-#define PAIRING_WINDOW_MS 45000U
+/* Long enough for a head unit's slow "phone not found?" path (PIN 0000). */
+#define PAIRING_WINDOW_MS 120000U
 #define PAIRING_RETRY_MS 1000U
 /* Mazda fix: an inquiring radio barely answers other devices' inquiries, so a
  * car that waits to be found (Mazda Connect) never saw us. Search briefly,
@@ -778,6 +780,10 @@ static void apply_class_of_device(const char *why) {
         .major = ESP_BT_COD_MAJOR_DEV_PHONE,
         .service = ESP_BT_COD_SRVC_AUDIO | ESP_BT_COD_SRVC_RENDERING,
     };
+    if (output_hfp_ag_enabled()) {
+        /* A phone's Telephony service bit, matching the HFP AG we offer. */
+        class_of_device.service |= ESP_BT_COD_SRVC_TELEPHONY;
+    }
     esp_err_t error = esp_bt_gap_set_cod(class_of_device, ESP_BT_SET_COD_ALL);
     if (error != ESP_OK) {
         ESP_LOGW(TAG, "cannot set Class of Device (%s): %s", why, esp_err_to_name(error));
@@ -904,6 +910,8 @@ static void handle_connected(const bt_event_t *event, uint32_t current_ms) {
     (void)esp_bt_gap_set_scan_mode(ESP_BT_NON_CONNECTABLE, ESP_BT_NON_DISCOVERABLE);
     ESP_LOGI(TAG, "downstream A2DP peer connected: " ADDR_FMT "%s", ADDR_ARGS(event->address),
              pairing_open() ? " (pairing mode)" : "");
+    /* Like a phone: bring up hands-free too, so the car shows a phone connected. */
+    output_hfp_ag_connect(event->address);
 }
 
 static void exit_pairing(const char *why)
@@ -1493,6 +1501,7 @@ esp_err_t output_bluetooth_start(void) {
     }
     (void)esp_bt_gap_set_pin(ESP_BT_PIN_TYPE_FIXED, (uint8_t)pin_length, pin);
 
+    output_hfp_ag_load_setting();
     error = output_peer_store_load_avrc_sdp(&s_avrc_sdp_mode);
     if (error != ESP_OK) {
         ESP_LOGW(TAG, "cannot read AVRCP SDP mode: %s", esp_err_to_name(error));
@@ -1509,6 +1518,7 @@ esp_err_t output_bluetooth_start(void) {
     if (error != ESP_OK) {
         return error;
     }
+    (void)output_hfp_ag_init();
     error = esp_a2d_register_callback(a2dp_callback);
     if (error != ESP_OK) {
         return error;

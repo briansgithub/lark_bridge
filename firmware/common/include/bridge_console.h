@@ -37,6 +37,8 @@ typedef enum {
     BRIDGE_CMD_FORGET_SINK,
     /* Output board AVRCP TG SDP profile: avrc_sdp [13|16] (reboots on change). */
     BRIDGE_CMD_AVRC_SDP,
+    /* Output board HFP Audio Gateway (phone presence): hfp_ag [0|1] (reboots on change). */
+    BRIDGE_CMD_HFP_AG,
 } bridge_console_command_t;
 
 typedef enum {

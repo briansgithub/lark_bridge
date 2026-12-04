@@ -53,6 +53,9 @@ static int test_parse_release(void) {
     CHECK(bridge_console_parse("avrc_sdp 13 16", BRIDGE_IMAGE_RELEASE, &request) ==
           BRIDGE_CONSOLE_BAD_ARGS);
     CHECK(!bridge_console_command_is_test_only(BRIDGE_CMD_AVRC_SDP));
+    CHECK(bridge_console_parse("hfp_ag 0", BRIDGE_IMAGE_RELEASE, &request) == BRIDGE_CONSOLE_OK);
+    CHECK(request.command == BRIDGE_CMD_HFP_AG && request.argc == 1U);
+    CHECK(!bridge_console_command_is_test_only(BRIDGE_CMD_HFP_AG));
     return 0;
 }
 
