@@ -7,6 +7,36 @@
 
 This is the current source of truth for bench state. Several older notes in the tree are stale (see [Stale documents](#stale-documents)); prefer this file and `firmware/qual/bench-report-2026-11-24-night.md` over `resume-here.md`, `firmware/qual/gates.toml`, `firmware/qual/human-queue.md`, and `firmware/qual/remaining-gates-2026-11-24.md`.
 
+> **Update 2026-12-03 (branch `claude/car-ux-features`, PR #4).** Sections 2–14 below are the
+> 2026-11-24 snapshot. Where they conflict, this box wins.
+>
+> **Hardware now:** both boards are powered **only by their own USB cable** (shared ground, no
+> shared 3V3/5V). Unplugging the S31's USB is a real cold boot (verified: `up_ms` ≈ 3.4 s after a
+> replug). The old “S31 stays powered through a hub cut” note is wrong for this wiring. Bench
+> phone is the **Pixel 9 Pro**; the car is a **Honda CR-V HandsFreeLink** (`0c:d9:c1:ca:19:da`).
+> The rig Pi (`larkbridge-rig`, B8:27:EB:43:8D:51) is a fake car with `a2dp_sink` + `hfp_hf`.
+>
+> **What changed on this branch (newest first):**
+>
+> | Commit | Change |
+> |---|---|
+> | `3f9e2d4` | S31: USB console went silent after every USB plug-in (TX FIFO `data_free=0` with the IN endpoint idle; RX still worked). The console task now kicks write-done after 100 ms; stats show `usj_kicks`. Test images add `fault usj_snap/usj_flush/usj_afifo/usj_show`. |
+> | `1524347` | 32UE: pairing mode drops the current car's HFP and refuses saved sinks until the window ends, so a saved car can no longer close it early. |
+> | `6b3a226` | 32UE: discoverable (as a phone) and open to bonding for 120 s after every power-on, even with saved sinks; saved sinks are still paged. |
+> | `2c359b1` | 32UE: when a car brings up HFP (CR-V “Select a Phone”), open A2DP to that car instead of searching. |
+> | `53a75ad` | 32UE: HFP Audio Gateway + Telephony CoD bit, so cars list LarkBridge as a phone. Calls are not relayed through the AG yet (dial/answer return ERROR, SCO is dropped). |
+> | `dedb491` | S31: `sdkconfig.aec-uplink` overlay; echo-cancelled Lark mic reaches the far end (car test confirmed). |
+> | `dd16ddb` | 32UE: plain AVRCP 1.3 TG SDP record; CR-V now shows title/artist. |
+> | `2583bae`, `e3b6f1d` | S31: intentional-disconnect strikes survive crash reboots; phone link kept out of sniff (controller assert). |
+>
+> **Car results:** metadata, Lark-mic calls (Discord), double-disconnect suppression and the CR-V
+> phone search all confirmed in the car. Still open: AEC far-end quality, relaying calls through the
+> 32UE AG to the car, and a car run of `2c359b1`…`3f9e2d4`.
+>
+> **Capture tool:** `lark_bridge-evidence/car-test/car_capture.py` finds boards by their `status`
+> role (any COM port or hub), reattaches after dropouts, and writes `car_<time>_ports.log`.
+> Console `pair` on the 32UE equals a 3–9 s BOOT hold.
+
 ---
 
 ## 1. Project goal
@@ -77,7 +107,7 @@ t3thread usage
 
 `firmware/rig/cold_boot.py` uses `shelly_power.ps1 cycle` for a **1 s** cut; the plug turns itself back on via `toggle_after`.
 
-**The S31 does not actually lose power through a hub cut.** COM3 disappears (USB data drops) but the board stays up, so it is powered from somewhere other than the hub. The script therefore pulses S31 reset over USB-Serial-JTAG as power returns (`--s31-reset`). That is a near-simultaneous **warm** reset of the S31 and a real **brownout** cold boot of the 32UE.
+*(Stale as of 2026-12-03: with the current wiring each board is powered only by its own USB cable, so a cut is a true cold boot of both.)* **The S31 does not actually lose power through a hub cut.** COM3 disappears (USB data drops) but the board stays up, so it is powered from somewhere other than the hub. The script therefore pulses S31 reset over USB-Serial-JTAG as power returns (`--s31-reset`). That is a near-simultaneous **warm** reset of the S31 and a real **brownout** cold boot of the 32UE.
 
 A requested 2 s cut is shorter in practice: the 32UE app has been seen starting about 0.9 s before the requested end of the cut.
 
@@ -295,7 +325,7 @@ Earlier the same day: 16 MB S31 partition table with NVS preserved, D4 boot-hold
 ## 10. Known issues
 
 1. **Intermittent 120 ms media mute.** In soak dry-run 2 (4 × 2 min of Pixel media), 3/4 segments passed. Segment 4 failed on one FIFO flush: the 32UE logged `readiness=0x27 muted` then READY 120 ms later. `READY_AUDIO` dropped because the 32UE I2S reader went more than 100 ms (`I2S_CLOCK_ACTIVE_MS`) without a read. The S31 side was clean (no I2S write errors, steady route). Cause not found. The overnight soak counts these as `output.mutes`.
-2. **S31 power is not from the Shelly-powered hub.** USB data drops during a cut; the chip stays up. The “simultaneous cold boot” is a 32UE brownout plus an S31 warm reset. Root of the S31's alternate power is unknown.
+2. *(Resolved 2026-12-03: not true with current wiring.)* **S31 power is not from the Shelly-powered hub.** USB data drops during a cut; the chip stays up. The “simultaneous cold boot” is a 32UE brownout plus an S31 warm reset. Root of the S31's alternate power is unknown.
 3. **Requested Shelly off-time is longer than the real outage.** See hardware notes above.
 4. **MP43247 standby.** After a source-side disconnect (e.g. Astra case 4 before the fix, or a long gap), the speaker may refuse pages (`BTA_AV_OPEN_EVT FAILED`) until someone presses its power button. This blocked the soak and H3 until Brian revived it earlier tonight.
 5. **D5 AEC, open bug:** on `860155a` the task watchdog fires on `s31_aec` (CPU 1) every 5 s during a call. The worker never yields while both rings hold frames, so IDLE1 starves. Frames themselves processed (0 starvations, max 7.7 ms per 32 ms frame). Next step is `vTaskDelay(1)` or a blocking wait per frame, then publishing tests. Two earlier bugs are already fixed: unsigned timer wrap (`e43ac58` / `dd78bab`) and a Load access fault from RTC fast memory being in the heap (`860155a`). Linear-only without PSRAM still faulted earlier. Uplink publishing is still locked (digital silence), as intended until this is finished.
@@ -316,7 +346,7 @@ The 22:48 “speaker got louder, crackled, audio cut in and out, then disconnect
 - **D5 tomorrow:** yield in `s31_aec`, then publishing tests? Also: update ESP-SR, report to Espressif, or choose another AEC if the P4-class SIMD / watchdog issues persist.
 - Permanent decision on the **product Pi BT500** paging the Pixel (D2). The runtime stop is already applied until the Pi reboots.
 - **D3 slow clock:** S31 uses the internal ~136 kHz RC. The BT-soak was clean; keep RC unless the overnight soak shows ACL drops.
-- Why does the **S31 stay powered** when the hub is cut, and should that be rewired so a hub cut is a true S31 cold boot?
+- *(Answered 2026-12-03: it doesn't; each board runs off its own USB.)* Why does the **S31 stay powered** when the hub is cut, and should that be rewired so a hub cut is a true S31 cold boot?
 
 ---
 
