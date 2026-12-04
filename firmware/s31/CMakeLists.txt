@@ -22,3 +22,7 @@ if(CONFIG_LARKBRIDGE_S31_DISABLE_SNIFF)
     target_sources(${bt_component} PRIVATE "${CMAKE_CURRENT_LIST_DIR}/bt_extra/lb_no_sniff.c")
     target_link_options(${bt_component} INTERFACE "-Wl,--wrap=BTM_SetPowerMode" "-Wl,--wrap=BTM_SetLinkPolicy")
 endif()
+# Count 0x0b "connection exists" page results so the reconnect worker can clear a
+# controller-orphaned ACL (see bt_extra/lb_acl_watch.c).
+target_sources(${bt_component} PRIVATE "${CMAKE_CURRENT_LIST_DIR}/bt_extra/lb_acl_watch.c")
+target_link_options(${bt_component} INTERFACE "-Wl,--wrap=l2c_link_hci_conn_comp")

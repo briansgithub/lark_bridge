@@ -808,6 +808,9 @@ static bool request_reconnect(reconnect_profile_t *profile, esp_bd_addr_t peer,
 static atomic_bool s_test_recycle_requested;
 #endif
 
+/* bt_extra/lb_acl_watch.c: outgoing pages that failed with HCI 0x0b. */
+uint32_t larkbridge_conn_exists_count(void);
+
 static esp_err_t recycle_bt_stack(void)
 {
     ESP_LOGW(TAG, "recycling local BT stack to clear wedged ACL/L2CAP state");
@@ -939,6 +942,7 @@ static void reconnect_worker(void *context)
     bool has_recycled = false;
     uint32_t last_recycle_ms = 0U;
     unsigned int consecutive_stalls = 0U;
+    uint32_t conn_exists_seen = larkbridge_conn_exists_count();
     uint32_t backoff_ms = S31_BT_RECONNECT_INITIAL_MS;
     reconnect_profile_t hfp = {
         .name = "HFP", .completions = &s_hfp_connection_completions,
@@ -975,6 +979,9 @@ static void reconnect_worker(void *context)
         }
 #endif
         bool a2dp_down = a2dp_state == ESP_A2D_CONNECTION_STATE_DISCONNECTED;
+        /* Real link state, before adaptive profiles report unwanted profiles as up. */
+        bool real_both_down = hfp_state == ESP_HF_CLIENT_CONNECTION_STATE_DISCONNECTED &&
+                              a2dp_down;
 #if CONFIG_LARKBRIDGE_S31_ADAPTIVE_PROFILES
         adaptive_profiles_step(&hfp_up, &hfp_down, &a2dp_up, &a2dp_down, &hfp_was_up,
                                &hfp_up_since_ms, &next_drop_ms, &phone_retry, current_ms);
@@ -986,6 +993,18 @@ static void reconnect_worker(void *context)
         force_recycle = atomic_exchange_explicit(&s_test_recycle_requested, false,
                                                  memory_order_acq_rel);
 #endif
+        /* A page that only ever got 0x0b means the controller still holds an
+         * orphaned ACL to the phone; only HCI_Reset clears it. */
+        uint32_t conn_exists = larkbridge_conn_exists_count();
+        if (!real_both_down) {
+            conn_exists_seen = conn_exists;
+        } else if (conn_exists - conn_exists_seen >= S31_BT_CONN_EXISTS_RECYCLE &&
+                   s31_reconnect_cooldown_elapsed(has_recycled, last_recycle_ms, current_ms)) {
+            ESP_LOGW(TAG, "%u pages hit 0x0b (connection exists) with no profile up",
+                     (unsigned int)(conn_exists - conn_exists_seen));
+            conn_exists_seen = conn_exists;
+            force_recycle = true;
+        }
         if (force_recycle) {
             (void)recycle_bt_stack();
             hfp.pending = false;

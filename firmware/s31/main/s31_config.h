@@ -29,6 +29,9 @@ enum {
     S31_BT_RECONNECT_STALL_MS = 10000,
     S31_BT_RECONNECT_RECYCLE_STALLS = 2,
     S31_BT_RECONNECT_RECYCLE_COOLDOWN_MS = 30000,
+    /* L2CAP tries Create_Connection 6 times per page; a full page of 0x0b
+     * ("connection exists") with no profile up means an orphaned ACL. */
+    S31_BT_CONN_EXISTS_RECYCLE = 6,
     /* After a reset that cut a live link, the phone keeps the stale ACL
      * until its link supervision timeout (the Pixel negotiates 8000 slots,
      * 5 s). Paging it before then fails with HCI 0x0B ("connection already
