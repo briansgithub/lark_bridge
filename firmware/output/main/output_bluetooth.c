@@ -37,6 +37,10 @@
 /* Car UX feature 2: dual pairing mode (discoverable + CoD-filtered inquiry). */
 /* Long enough for a head unit's slow "phone not found?" path (PIN 0000). */
 #define PAIRING_WINDOW_MS 120000U
+/* After every power-on: discoverable and open to bonding for this long, so a car
+ * that forgot us finds LarkBridge in its phone search. Saved sinks are still paged
+ * as usual and no nearby sinks are probed (unlike pairing mode). */
+#define BOOT_LISTEN_MS 120000U
 #define PAIRING_RETRY_MS 1000U
 /* Mazda fix: an inquiring radio barely answers other devices' inquiries, so a
  * car that waits to be found (Mazda Connect) never saw us. Search briefly,
@@ -107,6 +111,7 @@ static portMUX_TYPE s_avrcp_peer_mux = portMUX_INITIALIZER_UNLOCKED;
 static output_sink_list_t s_sinks;
 static atomic_bool s_pairing_open;
 static atomic_uint s_pairing_deadline_ms;
+static atomic_bool s_boot_listen;
 static output_sink_candidates_t s_candidates;
 static unsigned int s_rr_cursor;
 static uint32_t s_pairing_next_inquiry_ms;
@@ -155,6 +160,11 @@ static bool pairing_open(void)
     return atomic_load_explicit(&s_pairing_open, memory_order_acquire);
 }
 
+static bool boot_listen(void)
+{
+    return atomic_load_explicit(&s_boot_listen, memory_order_acquire);
+}
+
 /* Slot 0 (most recently used) sink. */
 static bool saved_peer_snapshot(esp_bd_addr_t address)
 {
@@ -199,7 +209,7 @@ static bool saved_peer_allows(const esp_bd_addr_t address)
 {
     bool allowed;
 
-    if (pairing_open()) {
+    if (pairing_open() || boot_listen()) {
         return true;
     }
     portENTER_CRITICAL(&s_saved_peer_mux);
@@ -818,7 +828,8 @@ static void set_io_capability(bool pairing) {
 static void set_pairing_visibility(void) {
     esp_err_t error = esp_bt_gap_set_scan_mode(
         ESP_BT_CONNECTABLE,
-        (pairing_open() || !saved_peer_snapshot(NULL)) ? ESP_BT_GENERAL_DISCOVERABLE
+        (pairing_open() || boot_listen() || !saved_peer_snapshot(NULL))
+            ? ESP_BT_GENERAL_DISCOVERABLE
                                                        : ESP_BT_NON_DISCOVERABLE);
     if (error != ESP_OK) {
         ESP_LOGW(TAG, "cannot enter pairing scan mode: %s", esp_err_to_name(error));
@@ -963,6 +974,9 @@ static void qualify_active_peer(void)
         log_sinks("updated");
     }
     s_rr_cursor = 0U;
+    if (atomic_exchange_explicit(&s_boot_listen, false, memory_order_acq_rel)) {
+        ESP_LOGI(TAG, "boot listen window closed (sink connected and qualified)");
+    }
     exit_pairing("sink connected and qualified");
 }
 
@@ -1385,6 +1399,7 @@ static void bluetooth_worker(void *context) {
 
     s_next_action_ms = now_ms();
     uint32_t cod_reapply_ms = s_next_action_ms + 1500U;
+    const uint32_t boot_listen_end_ms = s_next_action_ms + BOOT_LISTEN_MS;
     bool cod_reapplied = false;
     for (;;) {
         uint32_t current_ms;
@@ -1395,6 +1410,16 @@ static void bluetooth_worker(void *context) {
         if (!cod_reapplied && (int32_t)(current_ms - cod_reapply_ms) >= 0) {
             cod_reapplied = true;
             apply_class_of_device("after A2DP registration");
+        }
+        if (boot_listen() && (int32_t)(current_ms - boot_listen_end_ms) >= 0) {
+            atomic_store_explicit(&s_boot_listen, false, memory_order_release);
+            ESP_LOGI(TAG, "boot listen window closed (expired)");
+            if (!pairing_open()) {
+                set_io_capability(false);
+            }
+            if (s_state != BT_STATE_CONNECTED) {
+                set_pairing_visibility();
+            }
         }
         if (pairing_open() &&
             (int32_t)(current_ms - atomic_load_explicit(&s_pairing_deadline_ms,
@@ -1507,6 +1532,7 @@ esp_err_t output_bluetooth_start(void) {
     s_media_ack_timeout_count = 0U;
     atomic_init(&s_pairing_open, false);
     atomic_init(&s_pairing_deadline_ms, 0U);
+    atomic_init(&s_boot_listen, true);
     output_sink_candidates_init(&s_candidates);
     s_event_queue = xQueueCreate(BT_EVENT_QUEUE_LENGTH, sizeof(bt_event_t));
     if (s_event_queue == NULL) {
@@ -1595,7 +1621,9 @@ esp_err_t output_bluetooth_start(void) {
     if (error != ESP_OK) {
         return error;
     }
+    set_io_capability(true);   /* auto-confirm SSP from a car during the boot listen window */
     set_pairing_visibility();
+    ESP_LOGI(TAG, "boot listen window: discoverable as a phone for %u s", BOOT_LISTEN_MS / 1000U);
     if (xTaskCreate(bluetooth_worker, "output_bt", 6144U, NULL, 12U, NULL) != pdPASS) {
         return ESP_ERR_NO_MEM;
     }
