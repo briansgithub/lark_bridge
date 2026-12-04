@@ -6,6 +6,7 @@
 #include "freertos/task.h"
 
 #include "audio_router.h"
+#include "bt_gateway.h"
 #include "gateway_state.h"
 #include "link_uart.h"
 #include "uac_lark.h"
@@ -39,10 +40,14 @@ static void presence_task(void *context)
         vTaskDelayUntil(&wake, pdMS_TO_TICKS(PRESENCE_PERIOD_MS));
         s31_gateway_snapshot_t gateway;
         s31_gateway_get_snapshot(&gateway);
+        s31_bt_status_t bt;
+        s31_bt_get_status(&bt);
         s31_presence_input_t in = {
             .car_link_up = s31_link_output_car_connected(),
             .mic_signal = s31_uac_lark_take_signal_window(),
-            .call_active = gateway.session.call_active,
+            /* VoIP apps (Discord, WhatsApp...) often open HFP call audio (SCO)
+             * without the phone's call indicators; open SCO counts as a call. */
+            .call_active = gateway.session.call_active || bt.hfp_audio_connected,
             .now_ms = now_ms(),
         };
 #if CONFIG_LARKBRIDGE_TEST_IMAGE
