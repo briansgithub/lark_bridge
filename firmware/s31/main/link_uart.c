@@ -44,6 +44,7 @@ static bridge_route_fence_t s_route_fence;
 static uint32_t s_fence_route_generation;
 static TickType_t s_route_guard_until;
 static TickType_t s_last_peer_heartbeat;
+static atomic_uint s_output_flags; /* 32UE ready flags; 0 while the link is down */
 static _Atomic bool s_peer_seen;
 static _Atomic bool s_output_hello_valid;
 static uint32_t s_local_session;
@@ -142,7 +143,13 @@ static void note_peer_status(const bridge_packet_t *packet, uint8_t ready_flags)
 #else
     (void)packet;
 #endif
+    atomic_store_explicit(&s_output_flags, ready_flags, memory_order_release);
     s31_gateway_set_output_link(output_ready(ready_flags));
+}
+
+bool s31_link_output_car_connected(void)
+{
+    return (atomic_load_explicit(&s_output_flags, memory_order_acquire) & BRIDGE_READY_PEER) != 0U;
 }
 
 static void consume_output_fifo_status(const bridge_packet_t *packet)
@@ -612,6 +619,7 @@ static void link_task(void *argument)
 #endif
             ESP_LOGE(TAG, "output heartbeat timed out; forcing silence");
             s_peer_seen = false;
+            atomic_store_explicit(&s_output_flags, 0U, memory_order_release);
             s31_gateway_set_fault(BRIDGE_FAULT_HEARTBEAT_TIMEOUT);
             s31_gateway_set_output_link(false);
             bridge_route_fence_reset(&s_route_fence);

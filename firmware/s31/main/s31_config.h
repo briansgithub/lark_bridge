@@ -41,6 +41,16 @@ enum {
     S31_BT_INTENTIONAL_DISCONN_LIMIT = 2,
     S31_BT_INTENTIONAL_DISCONN_RESET_MS = 120000,
     S31_BT_HCI_REMOTE_USER_TERMINATED = 0x13,
+
+    /* Adaptive profiles (docs/plan-adaptive-profiles.md). */
+    S31_PRESENCE_CAR_ABSENT_MS = 10000,  /* car link down this long = no car */
+    S31_PRESENCE_MIC_LIVE_MS = 1000,     /* Lark signal this long = mic live */
+    S31_PRESENCE_MIC_ABSENT_MS = 10000,  /* no Lark signal this long = no mic */
+    S31_PRESENCE_GRACE_CONFIRM_MS = 2000, /* in a call: loss this long starts the beep */
+    S31_PRESENCE_GRACE_MS = 15000,       /* in a call: loss this long moves the call */
+    /* After a mid-call drop the phone's call state is invisible (it lives on
+     * HFP), so HFP only returns once the mic has been live this long. */
+    S31_PRESENCE_REARM_MS = 60000,
 };
 
 #define S31_BT_DEVICE_NAME "LarkBridge"

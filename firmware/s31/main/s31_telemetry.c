@@ -19,6 +19,7 @@
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "presence.h"
 #include "gateway_state.h"
 #include "hal/usb_serial_jtag_ll.h"
 #include "esp_rom_sys.h"
@@ -196,6 +197,18 @@ static void build_stats(bridge_json_t *json, char *buffer, const char *type)
     bridge_json_bool(json, "hfp", gateway.session.hfp_up);
     bridge_json_bool(json, "call", gateway.session.call_active);
     bridge_json_bool(json, "aec", gateway.session.aec_ready);
+    bridge_json_object_end(json);
+    s31_presence_stats_t presence;
+    s31_presence_get_stats(&presence);
+    bridge_json_object_begin(json, "presence");
+    bridge_json_bool(json, "car", presence.car_present);
+    bridge_json_bool(json, "mic", presence.mic_live);
+    bridge_json_bool(json, "mic_sig", presence.mic_signal);
+    bridge_json_bool(json, "in_call", presence.in_call);
+    bridge_json_bool(json, "rearm", presence.rearm_pending);
+    bridge_json_str(json, "wanted", s31_presence_name(presence.wanted));
+    bridge_json_u32(json, "grace_ms", presence.grace_ms);
+    bridge_json_u32(json, "changes", presence.changes);
     bridge_json_object_end(json);
     add_route(json, &gateway);
     add_bt(json, false);

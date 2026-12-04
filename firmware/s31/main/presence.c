@@ -1,0 +1,94 @@
+#include "presence.h"
+
+#include "esp_log.h"
+#include "esp_timer.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+
+#include "gateway_state.h"
+#include "link_uart.h"
+#include "uac_lark.h"
+
+#define PRESENCE_PERIOD_MS 1000U
+
+static const char *TAG = "s31_presence";
+static portMUX_TYPE s_mux = portMUX_INITIALIZER_UNLOCKED;
+static s31_presence_t s_model;
+static uint32_t s_changes;
+
+static uint32_t now_ms(void)
+{
+    return (uint32_t)(esp_timer_get_time() / 1000);
+}
+
+static void presence_task(void *context)
+{
+    (void)context;
+    TickType_t wake = xTaskGetTickCount();
+    for (;;) {
+        vTaskDelayUntil(&wake, pdMS_TO_TICKS(PRESENCE_PERIOD_MS));
+        s31_gateway_snapshot_t gateway;
+        s31_gateway_get_snapshot(&gateway);
+        s31_presence_input_t in = {
+            .car_link_up = s31_link_output_car_connected(),
+            .mic_signal = s31_uac_lark_take_signal_window(),
+            .call_active = gateway.session.call_active,
+            .now_ms = now_ms(),
+        };
+        bool car_before;
+        bool mic_before;
+        uint32_t events;
+        s31_presence_t after;
+        portENTER_CRITICAL(&s_mux);
+        car_before = s_model.car_present;
+        mic_before = s_model.mic_live;
+        events = s31_presence_update(&s_model, &in);
+        if (events & S31_PRESENCE_EV_WANTED_CHANGED) {
+            ++s_changes;
+        }
+        after = s_model;
+        portEXIT_CRITICAL(&s_mux);
+
+        if (after.car_present != car_before || after.mic_live != mic_before) {
+            ESP_LOGI(TAG, "car %s, mic %s", after.car_present ? "present" : "absent",
+                     after.mic_live ? "live" : "off");
+        }
+        if (events & S31_PRESENCE_EV_GRACE_START) {
+            ESP_LOGW(TAG, "mic lost in a call: %u ms until the call would move to the phone",
+                     (unsigned)s31_presence_grace_remaining_ms(&after, in.now_ms));
+        }
+        if (events & S31_PRESENCE_EV_GRACE_CANCEL) {
+            ESP_LOGI(TAG, "mic grace cancelled");
+        }
+        if (events & S31_PRESENCE_EV_GRACE_EXPIRED) {
+            ESP_LOGW(TAG, "mic grace expired: would drop HFP (observe only)");
+        }
+        if (events & S31_PRESENCE_EV_WANTED_CHANGED) {
+            ESP_LOGI(TAG, "wanted profiles: %s (observe only)", s31_presence_name(after.wanted));
+        }
+    }
+}
+
+esp_err_t s31_presence_start(void)
+{
+    s31_presence_init(&s_model, now_ms());
+    if (xTaskCreate(presence_task, "s31_presence", 3072U, NULL, 3U, NULL) != pdPASS) {
+        return ESP_ERR_NO_MEM;
+    }
+    return ESP_OK;
+}
+
+void s31_presence_get_stats(s31_presence_stats_t *stats)
+{
+    uint32_t now = now_ms();
+    portENTER_CRITICAL(&s_mux);
+    stats->car_present = s_model.car_present;
+    stats->mic_live = s_model.mic_live;
+    stats->mic_signal = s_model.mic_raw;
+    stats->in_call = s_model.in_call;
+    stats->rearm_pending = s_model.rearm_pending;
+    stats->wanted = s_model.wanted;
+    stats->grace_ms = s31_presence_grace_remaining_ms(&s_model, now);
+    stats->changes = s_changes;
+    portEXIT_CRITICAL(&s_mux);
+}

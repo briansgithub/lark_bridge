@@ -25,6 +25,8 @@ typedef struct {
 esp_err_t s31_link_uart_init(void);
 /* Telemetry snapshot; word-sized fields are read without a lock. */
 void s31_link_uart_get_stats(s31_link_stats_t *stats);
+/* The 32UE reports a car (A2DP sink) connected. False while the link is down. */
+bool s31_link_output_car_connected(void);
 
 #if CONFIG_LARKBRIDGE_TEST_IMAGE
 #include "bridge_console.h"

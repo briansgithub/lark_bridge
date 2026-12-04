@@ -23,3 +23,5 @@ typedef struct {
 
 esp_err_t s31_uac_lark_init(void);
 void s31_uac_lark_get_stats(s31_uac_stats_t *stats);
+/* Lark transmitter signal since the last call (single caller: presence task). */
+bool s31_uac_lark_take_signal_window(void);

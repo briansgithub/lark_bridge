@@ -12,6 +12,7 @@
 #include "gateway_state.h"
 #include "link_uart.h"
 #include "nvs_flash.h"
+#include "presence.h"
 #include "s31_telemetry.h"
 #include "uac_lark.h"
 
@@ -100,6 +101,11 @@ void app_main(void)
         ESP_LOGE(TAG, "Bluetooth gateway initialization failed: %s", esp_err_to_name(result));
         s31_gateway_set_bt_ready(false);
         s31_gateway_set_fault(BRIDGE_FAULT_BLUETOOTH);
+    }
+
+    result = s31_presence_start();
+    if (result != ESP_OK) {
+        ESP_LOGE(TAG, "presence observer start failed: %s", esp_err_to_name(result));
     }
 
     result = s31_telemetry_start();

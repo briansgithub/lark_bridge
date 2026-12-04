@@ -1,0 +1,177 @@
+#pragma once
+
+/* Which profiles LarkBridge should offer the phone, from what is actually
+ * connected (docs/plan-adaptive-profiles.md). Pure logic, no IDF: host-tested.
+ *
+ *   car + live mic -> A2DP + HFP (headset)
+ *   car only       -> A2DP (speaker; calls stay on the phone)
+ *   no car         -> nothing (paired, idle)
+ *
+ * Call with the raw inputs at least once a second. Timers are wrap-safe. */
+
+#include <stdbool.h>
+#include <stdint.h>
+
+#include "s31_config.h"
+
+typedef enum {
+    S31_PRESENCE_NONE = 0,
+    S31_PRESENCE_A2DP,
+    S31_PRESENCE_A2DP_HFP,
+} s31_presence_profiles_t;
+
+/* Events returned by s31_presence_update (bit mask). */
+enum {
+    S31_PRESENCE_EV_GRACE_START = 1U << 0,   /* mic lost in a call: beep */
+    S31_PRESENCE_EV_GRACE_CANCEL = 1U << 1,  /* mic back within the grace */
+    S31_PRESENCE_EV_GRACE_EXPIRED = 1U << 2, /* drop HFP: call moves to phone */
+    S31_PRESENCE_EV_WANTED_CHANGED = 1U << 3,
+};
+
+typedef struct {
+    bool car_link_up;  /* 32UE reports audio to a car */
+    bool mic_signal;   /* last Lark window had signal (not digital silence) */
+    bool call_active;  /* HFP call/ring/setup state from the phone */
+    uint32_t now_ms;
+} s31_presence_input_t;
+
+typedef struct {
+    bool car_present;
+    uint32_t car_down_since_ms;
+    bool car_raw;
+
+    bool mic_live;
+    bool mic_raw;
+    uint32_t mic_raw_since_ms; /* when mic_raw last changed */
+
+    bool in_call;
+    bool grace_active;
+    bool rearm_pending;        /* HFP dropped mid-call; waiting for a long live mic */
+
+    s31_presence_profiles_t wanted;
+} s31_presence_t;
+
+static inline void s31_presence_init(s31_presence_t *p, uint32_t now_ms)
+{
+    p->car_present = false;
+    p->car_down_since_ms = now_ms;
+    p->car_raw = false;
+    p->mic_live = false;
+    p->mic_raw = false;
+    p->mic_raw_since_ms = now_ms;
+    p->in_call = false;
+    p->grace_active = false;
+    p->rearm_pending = false;
+    p->wanted = S31_PRESENCE_NONE;
+}
+
+static inline uint32_t s31_presence_elapsed(uint32_t since_ms, uint32_t now_ms)
+{
+    return (uint32_t)(now_ms - since_ms);
+}
+
+/* Remaining grace before the call moves to the phone; 0 when no grace runs. */
+static inline uint32_t s31_presence_grace_remaining_ms(const s31_presence_t *p, uint32_t now_ms)
+{
+    if (!p->grace_active) {
+        return 0U;
+    }
+    uint32_t lost = s31_presence_elapsed(p->mic_raw_since_ms, now_ms);
+    return lost >= (uint32_t)S31_PRESENCE_GRACE_MS ? 0U : (uint32_t)S31_PRESENCE_GRACE_MS - lost;
+}
+
+static inline void s31_presence_debounce(s31_presence_t *p, const s31_presence_input_t *in)
+{
+    /* Car: present at once, absent only after a sustained drop. */
+    if (in->car_link_up) {
+        p->car_present = true;
+    } else if (p->car_raw) {
+        p->car_down_since_ms = in->now_ms;
+    }
+    p->car_raw = in->car_link_up;
+    if (!in->car_link_up && p->car_present &&
+        s31_presence_elapsed(p->car_down_since_ms, in->now_ms) >= (uint32_t)S31_PRESENCE_CAR_ABSENT_MS) {
+        p->car_present = false;
+    }
+
+    /* Mic: live after a short stretch of signal, gone after a long silence. */
+    if (in->mic_signal != p->mic_raw) {
+        p->mic_raw = in->mic_signal;
+        p->mic_raw_since_ms = in->now_ms;
+    }
+    uint32_t held = s31_presence_elapsed(p->mic_raw_since_ms, in->now_ms);
+    if (p->mic_raw && held >= (uint32_t)S31_PRESENCE_MIC_LIVE_MS) {
+        p->mic_live = true;
+    } else if (!p->mic_raw && held >= (uint32_t)S31_PRESENCE_MIC_ABSENT_MS) {
+        p->mic_live = false;
+    }
+
+    if (p->rearm_pending && p->mic_raw && held >= (uint32_t)S31_PRESENCE_REARM_MS) {
+        p->rearm_pending = false;
+    }
+}
+
+static inline uint32_t s31_presence_update(s31_presence_t *p, const s31_presence_input_t *in)
+{
+    uint32_t events = 0U;
+    s31_presence_profiles_t before = p->wanted;
+
+    s31_presence_debounce(p, in);
+
+    s31_presence_profiles_t base = S31_PRESENCE_NONE;
+    if (p->car_present) {
+        base = p->mic_live && !p->rearm_pending ? S31_PRESENCE_A2DP_HFP : S31_PRESENCE_A2DP;
+    }
+
+    if (in->call_active) {
+        p->in_call = true;
+        /* HFP never comes or goes mid-call, except the mic-loss rule; music
+         * (A2DP alone) may follow the car. */
+        if (p->wanted != S31_PRESENCE_A2DP_HFP) {
+            p->wanted = base == S31_PRESENCE_A2DP_HFP ? S31_PRESENCE_A2DP : base;
+        } else {
+            uint32_t lost = p->mic_raw ? 0U : s31_presence_elapsed(p->mic_raw_since_ms, in->now_ms);
+            if (p->mic_raw) {
+                if (p->grace_active) {
+                    p->grace_active = false;
+                    events |= S31_PRESENCE_EV_GRACE_CANCEL;
+                }
+            } else if (lost >= (uint32_t)S31_PRESENCE_GRACE_MS) {
+                if (!p->grace_active) {
+                    events |= S31_PRESENCE_EV_GRACE_START; /* missed ticks: still beep once */
+                }
+                p->grace_active = false;
+                p->rearm_pending = true;
+                p->wanted = S31_PRESENCE_A2DP;
+                events |= S31_PRESENCE_EV_GRACE_EXPIRED;
+            } else if (!p->grace_active && lost >= (uint32_t)S31_PRESENCE_GRACE_CONFIRM_MS) {
+                p->grace_active = true;
+                events |= S31_PRESENCE_EV_GRACE_START;
+            }
+        }
+    } else {
+        p->in_call = false;
+        if (p->grace_active) {
+            p->grace_active = false;
+            events |= S31_PRESENCE_EV_GRACE_CANCEL;
+        }
+        p->wanted = base;
+    }
+
+    if (p->wanted != before) {
+        events |= S31_PRESENCE_EV_WANTED_CHANGED;
+    }
+    return events;
+}
+
+static inline const char *s31_presence_name(s31_presence_profiles_t wanted)
+{
+    switch (wanted) {
+    case S31_PRESENCE_A2DP:
+        return "a2dp";
+    case S31_PRESENCE_A2DP_HFP:
+        return "a2dp_hfp";
+    default:
+        return "none";
+    }
+}

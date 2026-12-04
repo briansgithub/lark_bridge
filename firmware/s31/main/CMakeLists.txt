@@ -8,6 +8,7 @@ idf_component_register(
         "gateway_state.c"
         "link_uart.c"
         "media_meta_cache.c"
+        "presence.c"
         "s31_peer_store.c"
         "s31_telemetry.c"
         "uac_lark.c"

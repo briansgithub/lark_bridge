@@ -59,6 +59,8 @@ static atomic_uint_fast32_t s_rx_bytes;
 static atomic_uint_fast32_t s_sig_samples;
 static atomic_uint_fast32_t s_sig_nonzero;
 static atomic_uint_fast32_t s_sig_peak;
+static atomic_uint_fast32_t s_det_samples;  /* presence detector window */
+static atomic_uint_fast32_t s_det_nonzero;
 
 /* Signal presence for the "is the Lark transmitter on" detector. */
 static void note_signal(const uint8_t *data, uint32_t bytes)
@@ -77,6 +79,8 @@ static void note_signal(const uint8_t *data, uint32_t bytes)
     }
     atomic_fetch_add_explicit(&s_sig_samples, count, memory_order_relaxed);
     atomic_fetch_add_explicit(&s_sig_nonzero, nonzero, memory_order_relaxed);
+    atomic_fetch_add_explicit(&s_det_samples, count, memory_order_relaxed);
+    atomic_fetch_add_explicit(&s_det_nonzero, nonzero, memory_order_relaxed);
     if (peak > atomic_load_explicit(&s_sig_peak, memory_order_relaxed)) {
         atomic_store_explicit(&s_sig_peak, peak, memory_order_relaxed);
     }
@@ -510,4 +514,13 @@ void s31_uac_lark_get_stats(s31_uac_stats_t *stats)
     stats->sig_samples = (uint32_t)atomic_exchange_explicit(&s_sig_samples, 0U, memory_order_relaxed);
     stats->sig_nonzero = (uint32_t)atomic_exchange_explicit(&s_sig_nonzero, 0U, memory_order_relaxed);
     stats->sig_peak = (uint32_t)atomic_exchange_explicit(&s_sig_peak, 0U, memory_order_relaxed);
+}
+
+bool s31_uac_lark_take_signal_window(void)
+{
+    /* Phase 0: TX off = exact zeros; TX on (even noise-filtered, silent) >= 67%
+     * non-zero samples. 10% splits them with a wide margin. */
+    uint32_t samples = (uint32_t)atomic_exchange_explicit(&s_det_samples, 0U, memory_order_relaxed);
+    uint32_t nonzero = (uint32_t)atomic_exchange_explicit(&s_det_nonzero, 0U, memory_order_relaxed);
+    return samples > 0U && (uint64_t)nonzero * 10U >= samples;
 }
