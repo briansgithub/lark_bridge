@@ -9,6 +9,8 @@
 #include <stdint.h>
 
 #define S31_BEEP_FADE_FRAMES 240U /* 5 ms at 48 kHz */
+/* Own constant: strict C11 (the host-test CI build) has no pi macro in math.h. */
+#define S31_BEEP_TWO_PI 6.28318530717958647692f
 
 typedef struct {
     uint32_t total_frames; /* 0 = idle */
@@ -23,7 +25,7 @@ static inline void s31_beep_start(s31_beep_t *beep, uint32_t hz, uint32_t ms, in
 {
     beep->total_frames = (uint32_t)((uint64_t)rate_hz * ms / 1000U);
     beep->done_frames = 0U;
-    beep->step = 2.0f * (float)M_PI * (float)hz / (float)rate_hz;
+    beep->step = S31_BEEP_TWO_PI * (float)hz / (float)rate_hz;
     beep->amplitude = 32767.0f * powf(10.0f, (float)dbfs / 20.0f);
     beep->phase = 0.0f;
 }
@@ -49,8 +51,8 @@ static inline size_t s31_beep_mix(s31_beep_t *beep, int16_t *stereo, size_t fram
         stereo[mixed * 2U] = s31_beep_sat((int32_t)stereo[mixed * 2U] + tone);
         stereo[mixed * 2U + 1U] = s31_beep_sat((int32_t)stereo[mixed * 2U + 1U] + tone);
         beep->phase += beep->step;
-        if (beep->phase >= 2.0f * (float)M_PI) {
-            beep->phase -= 2.0f * (float)M_PI;
+        if (beep->phase >= S31_BEEP_TWO_PI) {
+            beep->phase -= S31_BEEP_TWO_PI;
         }
         ++beep->done_frames;
         ++mixed;

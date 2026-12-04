@@ -3,6 +3,7 @@ project(s31_audio_convert_tests LANGUAGES C)
 
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
+set(CMAKE_C_EXTENSIONS OFF)  # strict C11, as in the portable-core CI job
 
 add_executable(s31_audio_convert_test
     test_audio_convert.c
