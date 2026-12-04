@@ -68,6 +68,9 @@ static int run(uint64_t seed, uint32_t start, unsigned int ticks)
     bool m_mic_live = false, m_mic_prev = false;
     uint32_t m_mic_since = start;
     bool m_rearm = false;
+    bool m_slow = false;             /* flaky mic: next headset return needs a steady mic */
+    bool m_idle_dropped = false;
+    uint32_t m_idle_drop = start;
     bool m_grace = false;      /* a START with no CANCEL/EXPIRED since */
     bool m_started = false;    /* START already sent in this call's loss episode */
     bool m_call_prev = false;
@@ -119,6 +122,9 @@ static int run(uint64_t seed, uint32_t start, unsigned int ticks)
         }
         if (m_rearm && mic && mic_held >= S31_PRESENCE_REARM_MS) {
             m_rearm = false;
+        }
+        if (m_slow && mic && mic_held >= S31_PRESENCE_SLOW_RETURN_MS) {
+            m_slow = false;
         }
 
         if (call != m_call_prev) {
@@ -183,11 +189,21 @@ static int run(uint64_t seed, uint32_t start, unsigned int ticks)
 
         s31_presence_profiles_t base = S31_PRESENCE_NONE;
         if (m_car_present) {
-            base = m_mic_live && !m_rearm ? S31_PRESENCE_A2DP_HFP : S31_PRESENCE_A2DP;
+            base = m_mic_live && !m_rearm && !m_slow ? S31_PRESENCE_A2DP_HFP : S31_PRESENCE_A2DP;
         }
         if (!call) {
             if (w != base) {
                 FAIL("idle wanted %d, expected %d", w, base);
+            }
+            if (before == S31_PRESENCE_A2DP_HFP && w == S31_PRESENCE_A2DP && !m_mic_live) {
+                if (m_idle_dropped && since(m_idle_drop, now) < S31_PRESENCE_REPEAT_DROP_WINDOW_MS) {
+                    m_slow = true; /* second idle mic-loss drop in the window */
+                }
+                m_idle_dropped = true;
+                m_idle_drop = now;
+            }
+            if (p.slow_return != m_slow) {
+                FAIL("slow_return %d, expected %d", p.slow_return, m_slow);
             }
         } else if (before != S31_PRESENCE_A2DP_HFP) {
             /* Never add HFP mid-call; music follows the car. */

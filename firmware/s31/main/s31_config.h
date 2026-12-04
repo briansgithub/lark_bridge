@@ -54,6 +54,11 @@ enum {
     /* After a mid-call drop the phone's call state is invisible (it lives on
      * HFP), so HFP only returns once the mic has been live this long. */
     S31_PRESENCE_REARM_MS = 60000,
+    /* A flaky Lark (in and out of range) must not make the phone's headset
+     * connect and drop over and over: after a second mic-loss drop within the
+     * window, HFP only returns once the mic has been live this long. */
+    S31_PRESENCE_REPEAT_DROP_WINDOW_MS = 300000,
+    S31_PRESENCE_SLOW_RETURN_MS = 30000,
     /* A phone that connects while no car is present is kept this long, so the
      * 32UE can bring the car up (it pages the car when it sees a phone). */
     S31_PRESENCE_INBOUND_HOLD_MS = 60000,

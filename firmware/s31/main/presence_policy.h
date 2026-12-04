@@ -47,6 +47,9 @@ typedef struct {
     bool in_call;
     bool grace_active;
     bool rearm_pending;        /* HFP dropped mid-call; waiting for a long live mic */
+    bool slow_return;          /* repeated idle mic-loss drops; waiting for a steady mic */
+    bool idle_dropped;         /* idle_drop_ms is valid */
+    uint32_t idle_drop_ms;     /* last time HFP was dropped for mic loss outside a call */
 
     s31_presence_profiles_t wanted;
 } s31_presence_t;
@@ -62,6 +65,9 @@ static inline void s31_presence_init(s31_presence_t *p, uint32_t now_ms)
     p->in_call = false;
     p->grace_active = false;
     p->rearm_pending = false;
+    p->slow_return = false;
+    p->idle_dropped = false;
+    p->idle_drop_ms = now_ms;
     p->wanted = S31_PRESENCE_NONE;
 }
 
@@ -109,6 +115,9 @@ static inline void s31_presence_debounce(s31_presence_t *p, const s31_presence_i
     if (p->rearm_pending && p->mic_raw && held >= (uint32_t)S31_PRESENCE_REARM_MS) {
         p->rearm_pending = false;
     }
+    if (p->slow_return && p->mic_raw && held >= (uint32_t)S31_PRESENCE_SLOW_RETURN_MS) {
+        p->slow_return = false;
+    }
 }
 
 static inline uint32_t s31_presence_update(s31_presence_t *p, const s31_presence_input_t *in)
@@ -120,7 +129,8 @@ static inline uint32_t s31_presence_update(s31_presence_t *p, const s31_presence
 
     s31_presence_profiles_t base = S31_PRESENCE_NONE;
     if (p->car_present) {
-        base = p->mic_live && !p->rearm_pending ? S31_PRESENCE_A2DP_HFP : S31_PRESENCE_A2DP;
+        base = p->mic_live && !p->rearm_pending && !p->slow_return ? S31_PRESENCE_A2DP_HFP
+                                                                   : S31_PRESENCE_A2DP;
     }
 
     if (in->call_active) {
@@ -154,6 +164,16 @@ static inline uint32_t s31_presence_update(s31_presence_t *p, const s31_presence
         if (p->grace_active) {
             p->grace_active = false;
             events |= S31_PRESENCE_EV_GRACE_CANCEL;
+        }
+        if (before == S31_PRESENCE_A2DP_HFP && base == S31_PRESENCE_A2DP && !p->mic_live) {
+            /* Headset dropped for mic loss outside a call. A second such drop
+             * soon after the first means a flaky mic: slow the next return. */
+            if (p->idle_dropped && s31_presence_elapsed(p->idle_drop_ms, in->now_ms) <
+                                       (uint32_t)S31_PRESENCE_REPEAT_DROP_WINDOW_MS) {
+                p->slow_return = true;
+            }
+            p->idle_dropped = true;
+            p->idle_drop_ms = in->now_ms;
         }
         p->wanted = base;
     }

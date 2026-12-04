@@ -208,6 +208,7 @@ static void build_stats(bridge_json_t *json, char *buffer, const char *type)
     bridge_json_bool(json, "mic_sig", presence.mic_signal);
     bridge_json_bool(json, "in_call", presence.in_call);
     bridge_json_bool(json, "rearm", presence.rearm_pending);
+    bridge_json_bool(json, "slow", presence.slow_return);
     bridge_json_str(json, "wanted", s31_presence_name(presence.wanted));
     bridge_json_u32(json, "grace_ms", presence.grace_ms);
     bridge_json_u32(json, "changes", presence.changes);

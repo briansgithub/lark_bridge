@@ -12,6 +12,7 @@ typedef struct {
     bool mic_signal;
     bool in_call;
     bool rearm_pending;
+    bool slow_return;
     s31_presence_profiles_t wanted;
     uint32_t grace_ms;
     uint32_t changes;

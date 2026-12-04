@@ -162,6 +162,32 @@ static int run(uint32_t start)
     CHECK(p.wanted == S31_PRESENCE_A2DP);
     CHECK(take_events() == (S31_PRESENCE_EV_GRACE_START | S31_PRESENCE_EV_GRACE_EXPIRED |
                             S31_PRESENCE_EV_WANTED_CHANGED));
+
+    /* Flaky mic outside a call: the first return is quick, a repeat drop within
+     * 5 min needs a steady 30 s mic, and a 20 s on/off mic never flaps HFP. */
+    if (settle_headset(&p)) return 1;
+    step(&p, true, false, false, 10250U);
+    CHECK(p.wanted == S31_PRESENCE_A2DP && !p.slow_return);
+    step(&p, true, true, false, 1250U);
+    CHECK(p.wanted == S31_PRESENCE_A2DP_HFP); /* first return: 1 s */
+    step(&p, true, false, false, 10250U);
+    CHECK(p.wanted == S31_PRESENCE_A2DP && p.slow_return);
+    for (int i = 0; i < 6; ++i) {
+        step(&p, true, true, false, 20000U);
+        CHECK(p.wanted == S31_PRESENCE_A2DP);
+        step(&p, true, false, false, 20000U);
+        CHECK(p.wanted == S31_PRESENCE_A2DP);
+    }
+    step(&p, true, true, false, 29000U);
+    CHECK(p.wanted == S31_PRESENCE_A2DP);
+    step(&p, true, true, false, 1250U);
+    CHECK(p.wanted == S31_PRESENCE_A2DP_HFP && !p.slow_return); /* steady 30 s: back */
+    /* A drop more than 5 min after the last one is quick again. */
+    step(&p, true, true, false, S31_PRESENCE_REPEAT_DROP_WINDOW_MS);
+    step(&p, true, false, false, 10250U);
+    CHECK(p.wanted == S31_PRESENCE_A2DP && !p.slow_return);
+    step(&p, true, true, false, 1250U);
+    CHECK(p.wanted == S31_PRESENCE_A2DP_HFP);
     return 0;
 }
 

@@ -117,6 +117,7 @@ void s31_presence_get_stats(s31_presence_stats_t *stats)
     stats->mic_signal = s_model.mic_raw;
     stats->in_call = s_model.in_call;
     stats->rearm_pending = s_model.rearm_pending;
+    stats->slow_return = s_model.slow_return;
     stats->wanted = s_model.wanted;
     stats->grace_ms = s31_presence_grace_remaining_ms(&s_model, now);
     stats->changes = s_changes;
