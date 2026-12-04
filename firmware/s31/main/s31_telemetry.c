@@ -21,6 +21,8 @@
 #include "freertos/task.h"
 #include "gateway_state.h"
 #include "hal/usb_serial_jtag_ll.h"
+#include "esp_rom_sys.h"
+#include "soc/usb_serial_jtag_struct.h"
 #include "link_uart.h"
 #include "sdkconfig.h"
 #include "uac_lark.h"
@@ -50,6 +52,9 @@ static const char *const TAP_NAMES[S31_TAP_COUNT] = {"i2s_out", "lark_in"};
 
 static TaskHandle_t s_stats_task;
 static TaskHandle_t s_console_task;
+/* Times the console task had to kick a wedged USB TX FIFO (see console_task). */
+static volatile uint32_t s_usj_kicks;
+#define USJ_WEDGE_MS 100U
 static char s_stats_record[RECORD_BYTES];
 static char s_console_record[RECORD_BYTES];
 
@@ -174,6 +179,7 @@ static void build_stats(bridge_json_t *json, char *buffer, const char *type)
     bridge_json_str(json, "reset", reset_name(esp_reset_reason()));
     add_heap(json);
     bridge_json_u32(json, "ready", s31_gateway_ready_flags());
+    bridge_json_u32(json, "usj_kicks", s_usj_kicks);
     bridge_json_u32(json, "fault", (uint32_t)gateway.last_fault);
     bridge_json_bool(json, "out_link", gateway.output_link_alive);
     bridge_json_object_begin(json, "session");
@@ -424,6 +430,10 @@ static void respond_tone(const bridge_console_request_t *request)
     emit(s_console_record, &json);
 }
 
+#if CONFIG_LARKBRIDGE_TEST_IMAGE
+static bool usj_test_fault(const char *kind);
+#endif
+
 static void handle_line(const char *line)
 {
     bridge_console_request_t request;
@@ -498,6 +508,8 @@ static void handle_line(const char *line)
             s31_gateway_test_route(BRIDGE_ROUTE_SILENCE);
         } else if (strcmp(request.argv[0], "test_off") == 0) {
             s31_gateway_test_route(-1);
+        } else if (usj_test_fault(request.argv[0])) {
+            /* handled */
         } else if (!reboot && !s31_link_uart_test_fault(request.argv[0]) &&
                    !s31_bt_test_fault(request.argv[0]) &&
                    !s31_aec_test_fault(request.argv[0])) {
@@ -529,6 +541,59 @@ static void handle_line(const char *line)
     }
 }
 
+#if CONFIG_LARKBRIDGE_TEST_IMAGE
+/* Bench probes for the console that stays silent after a USB plug-in (RX
+ * still works). Each kind snapshots the IN-endpoint state first; usj_show
+ * prints the last snapshot once output works again. */
+static uint32_t s_usj_snap[6];
+static bool s_usj_snap_valid;
+
+static void usj_snapshot(void)
+{
+    s_usj_snap[0] = USB_SERIAL_JTAG.ep1_conf.val;
+    s_usj_snap[1] = USB_SERIAL_JTAG.in_ep1_st.val;
+    s_usj_snap[2] = USB_SERIAL_JTAG.fram_num.val;
+    s_usj_snap[3] = USB_SERIAL_JTAG.int_raw.val;
+    s_usj_snap[4] = USB_SERIAL_JTAG.ser_afifo_config.val;
+    s_usj_snap[5] = USB_SERIAL_JTAG.bus_reset_st.val;
+    s_usj_snap_valid = true;
+}
+
+static bool usj_test_fault(const char *kind)
+{
+    if (strcmp(kind, "usj_show") == 0) {
+        printf("{\"t\":\"usj\",\"valid\":%s,\"ep1_conf\":%lu,\"in_ep1_st\":%lu,\"fram\":%lu,"
+               "\"int_raw\":%lu,\"afifo\":%lu,\"bus_rst\":%lu,\"now_ep1_conf\":%lu,\"now_in_ep1_st\":%lu}\n",
+               s_usj_snap_valid ? "true" : "false", (unsigned long)s_usj_snap[0],
+               (unsigned long)s_usj_snap[1], (unsigned long)s_usj_snap[2],
+               (unsigned long)s_usj_snap[3], (unsigned long)s_usj_snap[4],
+               (unsigned long)s_usj_snap[5], (unsigned long)USB_SERIAL_JTAG.ep1_conf.val,
+               (unsigned long)USB_SERIAL_JTAG.in_ep1_st.val);
+        return true;
+    }
+    if (strcmp(kind, "usj_snap") == 0) {
+        usj_snapshot();
+        return true;
+    }
+    if (strcmp(kind, "usj_flush") == 0) {
+        usj_snapshot();
+        usb_serial_jtag_ll_txfifo_flush();
+        return true;
+    }
+    if (strcmp(kind, "usj_afifo") == 0) {
+        usj_snapshot();
+        USB_SERIAL_JTAG.ser_afifo_config.serial_in_afifo_reset_wr = 1;
+        USB_SERIAL_JTAG.ser_afifo_config.serial_in_afifo_reset_rd = 1;
+        esp_rom_delay_us(10);
+        USB_SERIAL_JTAG.ser_afifo_config.serial_in_afifo_reset_wr = 0;
+        USB_SERIAL_JTAG.ser_afifo_config.serial_in_afifo_reset_rd = 0;
+        usb_serial_jtag_ll_txfifo_flush();
+        return true;
+    }
+    return false;
+}
+#endif
+
 /* Polls the USB Serial/JTAG RX FIFO directly. The console stays on its
  * non-driver output path, so a host that is not reading can never block a
  * logging task; this task only consumes input bytes. */
@@ -537,10 +602,22 @@ static void console_task(void *argument)
     char line[BRIDGE_CONSOLE_MAX_LINE + 1U];
     size_t length = 0;
     bool overflow = false;
+    uint32_t wedged_ms = 0;
     (void)argument;
     for (;;) {
         uint8_t chunk[32];
         uint32_t count = 0;
+        /* After a USB plug-in the TX FIFO can report full while nothing is queued
+         * for the host (in_ep1 idle), so output stays silent until a chip reset.
+         * A write-done kick releases it (bench: 3/3). A FIFO that is merely
+         * waiting for a slow host is unaffected by the extra kick. */
+        if (usb_serial_jtag_ll_txfifo_writable()) {
+            wedged_ms = 0;
+        } else if ((wedged_ms += 20U) >= USJ_WEDGE_MS) {
+            usb_serial_jtag_ll_txfifo_flush();
+            ++s_usj_kicks;
+            wedged_ms = 0;
+        }
         if (usb_serial_jtag_ll_rxfifo_data_available()) {
             count = usb_serial_jtag_ll_read_rxfifo(chunk, sizeof(chunk));
         }
