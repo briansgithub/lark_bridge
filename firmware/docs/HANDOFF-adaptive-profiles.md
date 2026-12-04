@@ -85,7 +85,7 @@ The 7a has no SIM, so calls were Discord voice calls: the Emojis server, General
 ## Remaining work
 
 1. **Optional with the 9 Pro:** rerun `_approve\larkbridge_test_phases_claude.py --phone-retry` (default phone = 9 Pro) to see whether its earlier 0x0b orphan recurs and the recycle clears it.
-2. ~~Real Lark TX check~~ **PASS 2026-12-04:** TX on → mic live in 1.2 s, HFP up 4.8 s after switch-on; TX off → HFP dropped 11 s later, A2DP kept (`phase0	xwatch.out`).
+2. ~~Real Lark TX check~~ **PASS 2026-12-04:** TX on → mic live in 1.2 s, HFP up 4.8 s after switch-on; TX off → HFP dropped 11 s later, A2DP kept (`lark_bridge-evidence/phase0/txwatch.out`).
 3. **Real phone call** on the 9 Pro with the Lark TX turned off mid-call, as a final confirmation of the beep and the call move.
 4. **Car test (Brian):**
    - Flash `release-709e804`, run `car_capture.py`, and walk the checklist in the plan's Phase 5.
