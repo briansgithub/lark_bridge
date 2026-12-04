@@ -17,61 +17,73 @@ Mic lost mid-call: keep the call 15 s (beep on the car speakers at the start, ca
 the mic returns), then drop HFP only so the call moves to the phone. No automatic return
 mid-call.
 
-## Where things are
+## Where things are (updated 2026-12-04 overnight)
 
 - Repo `briansgithub/lark_bridge`, branch `claude/car-ux-features`, PR #4 (open).
-  Worktree on BigBoy: `C:\Users\user1\Desktop\Projects\lark_bridge-car-ux`.
-- **Unpushed:** `9c7b185 feat(s31): page and keep only the profiles that are usable` and
-  this file. Push them first (`git push origin claude/car-ux-features`).
-- Ignore the phantom `M firmware/output/main/output_bluetooth.h`: it is a line-ending-only
-  change with an empty diff. Don't stage it.
-- Bench scripts and logs: `C:\Users\user1\Desktop\Projects\lark_bridge-evidence\phase0\`
-  (`adaptive_run.py` / `adaptive_run2.py` scenario runners, `s31cmd.py`, `pxsnap.sh`).
-  Car capture: `lark_bridge-evidence\car-test\car_capture.py`.
+  Worktree on BigBoy: `C:\Users\user1\Desktop\Projects\lark_bridge-car-ux`. All commits
+  below are pushed. Pushing works with the saved `gh` keyring login (no device code needed).
+- Uncommitted, not ours: Codex's edit to `plan-adaptive-profiles.md` (Phase 2 retry notes)
+  and an editor swap file `firmware/docs/.HANDOFF-adaptive-profiles.md.swp`. Commit or drop
+  them only with Brian's say-so.
+- Ignore the phantom `M firmware/output/main/output_bluetooth.h` (line endings only).
+- Bench scripts and logs are in `lark_bridge-evidence\phase0\`:
+  - `soak.py`: unattended Phase 2-3 soak.
+  - `adaptive_run*.py`: scenario runners.
+  - `goertzel.py`: tone detector for rig recordings.
+- Phone-retry bench test:
+  - `_approve\larkbridge-test-phone-retry.cmd` is Codex's, pinned to f2da45d.
+  - `_approve\larkbridge_test_phases_claude.py --phone-retry` is a copy pinned to e9e89c6. It finds the Pixel 9 Pro on adb by model and writes its report to `_approve\larkbridge-test-phone-retry-claude.result.txt`.
+- Release images for the car test are in `lark_bridge-evidence\release-474cd42\`, with SHA256SUMS.
 
 ## Done and verified on the bench
 
 | Commit | What |
 |---|---|
-| 8596c84 | S31 controller crash fix (tlsf double free during sniff). `bt_extra/lb_no_sniff.c` wraps `BTM_SetPowerMode` and `BTM_SetLinkPolicy`. Soak: 3 reboots + 10 HFP cycles, 0 sniff, 0 crashes. |
-| c5b58b4 | Lark signal stats (`sig_n/sig_nz/sig_peak`), test hooks `fault hfp_hold/hfp_release`, Phase 0 results in the plan. |
-| 3b8b480 + a0b872e | Phase 1: `s31/main/presence_policy.h` (pure state machine), `presence.c` (1 s observer task), host test `s31/host_tests/test_presence_policy.c`, `presence{}` object in S31 `status`. |
-| 9c7b185 | S31 side of Phases 2–3: the reconnect worker (`adaptive_profiles_step` in `bt_gateway.c`) pages only wanted profiles and drops unwanted ones; new ready bit `BRIDGE_READY_PHONE` (bit 7) sent to the 32UE; Kconfig `LARKBRIDGE_S31_ADAPTIVE_PROFILES` (default y); test hooks `fault mic_off / mic_on / mic_auto`. |
+| 8596c84 | S31 controller crash fix (tlsf double free during sniff). |
+| c5b58b4 | Lark signal stats, `fault hfp_hold/hfp_release`, Phase 0 results. |
+| 3b8b480 + a0b872e | Phase 1 presence model + host tests. |
+| 9c7b185 | S31 side of Phases 2-3 (page/keep only wanted profiles, `BRIDGE_READY_PHONE`, `fault mic_off/on/auto`). |
+| 8f0fdff (Codex) | 32UE releases the car after sustained phone absence; pages it again when the phone returns. |
+| f2da45d (Codex) | S31 retries the phone for 60 s after a deliberate car release. Bench run 2 FAILED (see e9e89c6). |
+| e9e89c6 | Fix for the f2da45d failure (details below). **Not yet bench-verified: needs the Pixel 9 Pro on adb.** |
+| fc81fbd | Phase 4 beep (details below). Verified on the rig tap (0.4 s 880 Hz burst). |
+| 474cd42 | Restored the executable bit that 8ec5557 dropped from `scripts/bootstrap/70-verify.sh`. |
 
-Bench results for 9c7b185 (Pixel 9 Pro + rig as car):
-- With the rig blocked, the phone was released 10 s later; it reconnected 7 s after the rig returned.
-- With the mic forced off, HFP dropped after 10 s while A2DP stayed.
-- With the mic forced on, HFP returned in about 2.5 s.
-- No crashes.
+**e9e89c6 details:**
+- Why f2da45d failed: the Pixel's Bluetooth came back mid-page and the controller kept an orphaned, half-open ACL. Every later page hit HCI 0x0b inside L2CAP's own retry loop.
+- The existing recycle path was unreachable, because the masked HFP looked "up".
+- The fix: `bt_extra/lb_acl_watch.c` counts 0x0b via `--wrap=l2c_link_hci_conn_comp`. The worker then recycles the stack (HCI_Reset) after a full page of 0x0b with no real profile up.
 
-Logs: `phase0\adaptive_run1.log`, `adaptive_run2.log`.
+**fc81fbd details:**
+- A 400 ms 880 Hz beep at -12 dBFS is mixed into the car output when the mid-call grace starts.
+- Adds `fault beep`, a `presence.beeps` stat and the host test `test_beep.c`.
+- The beep is only audible while something is routed: the 32UE mutes its output when idle. A call always routes.
 
-Phase 0 facts that matter:
-- **Lark TX detection:** off or out of range gives exact zeros. On and quiet gives at least 67% non-zero samples, even with its noise filter on. The detector threshold is at least 10% non-zero per 1 s window.
-- **Pixel when the S31 drops HFP (no call):** A2DP stays and the phone never reopens HFP by itself. Its connection policy (the user's toggles) is untouched.
+Release builds of 474cd42 compile for both boards. Build the 32UE WITHOUT the S31 AEC overlays: `LB_EXTRA_DEFAULTS` is S31-only.
+
+Overnight soak: 25 cycles of mic off/on and rig block/unblock, on the S31 test image of e9e89c6 plus the beep. Result: **25/25 cycles passed, 0 crashes, 0 stack recycles** (about 76 s per cycle: mic off → A2DP only in about 12 s, mic on → headset in about 6-8 s, car gone → phone released in about 37 s, car back → headset in about 20 s). Log: `phase0soak1.log`.
 
 ## Remaining work (in order)
 
-1. **Push** 9c7b185 and this file. Add the 9c7b185 bench results to the plan under Phases 2/3.
-2. **32UE side of Phase 2** (`firmware/output/main/`):
-   - When the car is connected and the S31's `BRIDGE_READY_PHONE` bit has been clear for 30 s, release the car: disconnect A2DP source and HFP AG (`output_hfp_ag_disconnect()`), then stop paging it.
-   - Page the car again as soon as the bit returns. A fresh boot always pages, and the 2-min boot listen window stays as it is.
-   - The S31's flags arrive in `output_policy` (`remote_ready_flags`, set via `output_control.c`). Add a locked accessor, gate the `BT_STATE_WAITING` paging in `bluetooth_worker()` (`output_bluetooth.c`), and add a host test in `output/host_tests` if the logic is non-trivial.
-   - Keep the deadlock guard: the S31 keeps an inbound phone 60 s with no car, and the 32UE pages the car when it sees a phone.
-   - **Exit:**
-     - Turn the Pixel's Bluetooth off (`adb shell cmd bluetooth_manager disable`). The 32UE should release the rig within about 30 s.
-     - Turn it back on (`enable`). The phone connects to the S31 and the 32UE pages the rig. Everything should be back within about 20 s.
-     - If Android does not auto-connect on enable, record that and decide whether the S31 should page the phone for a while after boot or after the car returns.
-3. **Phase 4: the 15 s mic-loss rule in a real call.**
-   - **Beep:** on `S31_PRESENCE_EV_GRACE_START` (logged in `presence.c`), play a short beep on the car speakers. Find how the test-image tone hook injects audio into the path to the 32UE and add a production equivalent. Optionally add a distinct tone when HFP returns.
-   - **Mid-call HFP drop:** this test is NOT done yet. It needs Brian to place a call (or use adb `am start -a android.intent.action.CALL -d tel:<number>` only if Brian gives a number). During the call, run `fault mic_off`. Expect the beep after about 2 s and HFP dropped at 15 s. Check that the call moves to the phone earpiece (`adb shell dumpsys telecom`, audio route) and music is unaffected. Run `fault mic_on` within 15 s and expect a cancel.
-   - **Blind spot:** without HFP, the S31 cannot see calls. Test whether Android moves an active call onto a newly connected HFP device: start a call in car-only mode, then run `fault mic_on`. If it does, keep or strengthen `S31_PRESENCE_REARM_MS` (60 s) and consider not adding HFP while A2DP is streaming call audio. Document the result in the plan.
-4. **Release builds:** build both boards as `release` (S31 and output) and confirm they compile.
-5. **Phase 5: car test.**
-   - Give Brian the images to flash, plus a checklist covering every transition (TX on/off before and during a call, car on/off).
-   - He runs `car_capture.py` on the laptop; analyse the logs from `lark_bridge-evidence`.
-   - Update `firmware/docs/HANDOFF.md`, the qualification matrix and the PR #4 description.
-   - Delete this file when everything has landed.
+1. **Phone-retry test (needs adb to the Pixel 9 Pro).**
+   - Wireless debugging was off all night; the port reporter saw port 37461 refusing connections.
+   - With it on, run `py -3 -B -u _approve\larkbridge_test_phases_claude.py --phone-retry`. It builds and flashes e9e89c6 and toggles the Pixel's Bluetooth.
+   - Pass = both links back within 20 s and no new strike. Repeat 3 times.
+   - If the orphan recycle fires (`hit 0x0b` in s31.log), recovery takes about 5 s (boot hold) plus a page.
+   - If that misses the 20 s target, also delay the first retry page by about 6 s after the car-release bit appears. That lets the Pixel's Bluetooth finish starting before we page it.
+2. **Mid-call test (needs Brian on a call).**
+   - During a call on LarkBridge, run `fault mic_off`. Expect:
+     - the beep at about 2 s;
+     - HFP dropped at 15 s, with the call on the phone earpiece (`adb shell dumpsys telecom`);
+     - music unaffected.
+   - Run `fault mic_on` within 15 s and expect a cancel.
+   - Blind-spot check: start a call in car-only mode, run `fault mic_on`, and see whether Android moves the active call to LarkBridge.
+   - Record both results in the plan.
+3. **Real Lark TX check (Brian):** TX off → HFP drops after about 10 s; TX on → HFP comes back.
+4. **Car test (Brian):**
+   - Flash `release-474cd42`, or a newer release after item 1.
+   - Run `car_capture.py` and walk the checklist in the plan's Phase 5.
+   - Then update `firmware/docs/HANDOFF.md`, the qualification matrix and the PR #4 description, and delete this file.
 
 Known design choices (see the plan's Phase 1 notes):
 - During a call only HFP is frozen; A2DP follows the car.
