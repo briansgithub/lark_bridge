@@ -140,8 +140,8 @@ minute), 52867ac (orphaned-ACL recycle now fires during A2DP pages).
 
 ## Remaining work
 
-0. **Bench → 9 Pro:** after the 3 h soak, write `nvs-backup-9pro-20261204s31_nvs_9pro_a.bin` to the S31 at 0x9000, check `peer_bound`, and make the 7a forget LarkBridge.
-1. **Optional with the 9 Pro:** rerun `_approvearkbridge_test_phases_claude.py --phone-retry` (default phone = 9 Pro). The recycle now also fires on A2DP pages (52867ac).
+0. **Bench → 9 Pro:** after the 3 h soak, write `lark_bridge-evidence\nvs-backup-9pro-20261204\s31_nvs_9pro_a.bin` to the S31 at 0x9000, check `peer_bound`, and make the 7a forget LarkBridge.
+1. **Optional with the 9 Pro:** rerun `_approve\larkbridge_test_phases_claude.py --phone-retry` (default phone = 9 Pro). The recycle now also fires on A2DP pages (52867ac).
 2. ~~Real Lark TX check~~ **PASS 2026-12-04:** TX on → mic live in 1.2 s, HFP up 4.8 s after switch-on; TX off → HFP dropped 11 s later, A2DP kept (`lark_bridge-evidence/phase0/txwatch.out`).
 3. **Real phone call** on the 9 Pro with the Lark TX turned off mid-call, as a final confirmation of the beep and the call move.
 4. **Car test (Brian):**
