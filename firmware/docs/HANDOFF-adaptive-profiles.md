@@ -65,7 +65,7 @@ Overnight soak: 25 cycles of mic off/on and rig block/unblock, on the S31 test i
 
 ## Results 2026-12-04 (Pixel 7a, because Brian was away and the 9 Pro had no adb)
 
-The 7a has no SIM, so calls were Discord voice calls: the Emojis server, General voice channel. To pair the 7a, the S31's bond storage (NVS) was backed up, erased, and restored afterwards. The backup is in `lark_bridge-evidence\nvs-backup-9pro-20261204\`. For the hardening run below the S31 is paired with the 7a again; the 9 Pro bond is restored from that backup when the bench work ends (see Remaining work).
+The 7a has no SIM, so calls were Discord voice calls: the Emojis server, General voice channel. To pair the 7a, the S31's bond storage (NVS) was backed up, erased, and restored afterwards. The backup is in `lark_bridge-evidence\nvs-backup-9pro-20261204\`. The hardening run below paired the 7a again; the 9 Pro bond was restored from that backup afterwards (`peer_bound: true`), and the 7a has forgotten LarkBridge.
 
 - **Phone-retry test, 3/3 PASS:** recovery took 9.7, 7.7 and 7.7 s against the 20 s target, with no strikes.
   - The orphan-ACL condition (0x0b) did not recur with the 7a, so e9e89c6's recycle path is still unexercised on hardware. It can still be checked with the 9 Pro.
@@ -100,7 +100,7 @@ with the red hang-up button (force-stop leaves a ghost in the channel).
 | Release images (`release-52867ac`, S31 with AEC overlays, 32UE without) | no test-fault strings; S31 `9bb635c2…`, 32UE `6130fa52…` |
 | 8 h random soak (`soak8h.log`, 417 random events: 79 car, 114 mic, 77 Discord calls, 46 phone BT, 101 idle; music via rig AVRCP) | No reboots, no panics, no leak (S31 heap min flat; 32UE min 26,664 B all night). Settle: headset avg 5.0 s (max 12), A2DP 1.5 s (max 4), released 7.0 s (max 57) vs targets 20/30/90 s. 8 beeps, 6 grace cancels, 3 call moves. All 10 unrequested HFP drops and all 4 strikes were phone-BT-off. **But: the bench stalled for the last 2 h 35 min (Findings 4 and 5).** |
 | Orphaned-ACL recycle (`orphan_probe.py`: phone BT off, inject `fault conn_exists` while an A2DP page is in flight) | old firmware: FAIL (no recycle); **fixed in 52867ac**: 3/3 PASS, recycle 5 s after the page |
-| 3 h regression soak on 52867ac (`soak3h_fix.log`), now with stall detection | running |
+| 3 h regression soak on 52867ac (`soak3h_fix.log`, 144 events: 30 car, 39 mic, 35 calls, 14 phone BT, 26 idle), with stall detection | **PASS.** 0 stalls, 0 reboots, heap flat (32UE min 24,800 B). One recycle at +0:26: a real collision orphan (same signature as Finding 4), recycled 5 s after the page and A2DP back 14 s after the first 0x0b. All 4 unrequested HFP drops and the 1 strike were phone-BT-off. Settle max: headset 12 s, A2DP 17 s, released 30 s |
 
 New code: 5e241cc (recycle/0x0b stats, `fault conn_exists`), fa52233 (fuzz test), e1b04b7
 (`tools/car_report.py`), ab99e3b (`docs/car-checklist-adaptive.md`), 698cd23 (portable-core CI
@@ -140,7 +140,7 @@ minute), 52867ac (orphaned-ACL recycle now fires during A2DP pages).
 
 ## Remaining work
 
-0. **Bench → 9 Pro:** after the 3 h soak, write `lark_bridge-evidence\nvs-backup-9pro-20261204\s31_nvs_9pro_a.bin` to the S31 at 0x9000, check `peer_bound`, and make the 7a forget LarkBridge.
+0. ~~Bench → 9 Pro~~ **Done 2026-12-04 23:35:** the 9 Pro NVS backup (sha256 2d64dcd7…) is back on the S31 (`peer_bound: true` after boot), and the 7a has forgotten LarkBridge (0 bonds). The S31 still runs the 52867ac test image; the 32UE runs its earlier test image.
 1. **Optional with the 9 Pro:** rerun `_approve\larkbridge_test_phases_claude.py --phone-retry` (default phone = 9 Pro). The recycle now also fires on A2DP pages (52867ac).
 2. ~~Real Lark TX check~~ **PASS 2026-12-04:** TX on → mic live in 1.2 s, HFP up 4.8 s after switch-on; TX off → HFP dropped 11 s later, A2DP kept (`lark_bridge-evidence/phase0/txwatch.out`).
 3. **Real phone call** on the 9 Pro with the Lark TX turned off mid-call, as a final confirmation of the beep and the call move.
