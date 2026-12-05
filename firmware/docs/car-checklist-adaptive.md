@@ -5,7 +5,7 @@ One drive, about 30 minutes, parked is fine except step 9. Spec:
 
 ## Before you go
 
-1. Flash the release images in `lark_bridge-evidence\release-<commit>\` (check `SHA256SUMS.txt`).
+1. Flash the release images in `lark_bridge-evidence\release-<commit>\` (currently `release-52867ac`; check `SHA256SUMS.txt`).
 2. Laptop: `py -3 lark_bridge-evidence\car-test\car_capture.py` running for the whole drive.
 3. Pixel 9 Pro: Bluetooth on, LarkBridge paired. Lark transmitter off.
 

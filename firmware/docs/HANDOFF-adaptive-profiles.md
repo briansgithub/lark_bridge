@@ -33,7 +33,7 @@ mid-call.
 - Phone-retry bench test:
   - `_approve\larkbridge-test-phone-retry.cmd` is Codex's, pinned to f2da45d.
   - `_approve\larkbridge_test_phases_claude.py --phone-retry` is a copy pinned to e9e89c6. It finds the Pixel 9 Pro on adb by model and writes its report to `_approve\larkbridge-test-phone-retry-claude.result.txt`.
-- Release images for the car test are in `lark_bridge-evidence\release-474cd42\`, with SHA256SUMS.
+- Release images for the car test (current): `lark_bridge-evidence\release-52867ac\`, with `SHA256SUMS.txt`. Older sets (superseded): `release-474cd42`, `release-709e804`, `release-dfb8781`.
 
 ## Done and verified on the bench
 
@@ -65,7 +65,7 @@ Overnight soak: 25 cycles of mic off/on and rig block/unblock, on the S31 test i
 
 ## Results 2026-12-04 (Pixel 7a, because Brian was away and the 9 Pro had no adb)
 
-The 7a has no SIM, so calls were Discord voice calls: the Emojis server, General voice channel. To pair the 7a, the S31's bond storage (NVS) was backed up, erased, and restored afterwards. The backup is in `lark_bridge-evidence\nvs-backup-9pro-20261204\`. The 9 Pro bond is back (`peer_bound: true`), and the 7a has forgotten LarkBridge.
+The 7a has no SIM, so calls were Discord voice calls: the Emojis server, General voice channel. To pair the 7a, the S31's bond storage (NVS) was backed up, erased, and restored afterwards. The backup is in `lark_bridge-evidence\nvs-backup-9pro-20261204\`. For the hardening run below the S31 is paired with the 7a again; the 9 Pro bond is restored from that backup when the bench work ends (see Remaining work).
 
 - **Phone-retry test, 3/3 PASS:** recovery took 9.7, 7.7 and 7.7 s against the 20 s target, with no strikes.
   - The orphan-ACL condition (0x0b) did not recur with the 7a, so e9e89c6's recycle path is still unexercised on hardware. It can still be checked with the 9 Pro.
@@ -97,13 +97,15 @@ with the red hang-up button (force-stop leaves a ghost in the channel).
 | Flaky mic in a call | Call always kept. 5 s flicker beeped 12 times in 2 min, **fixed in 51de6af** (2 beeps). 20 s: one beep, call moved at 15 s (correct). The 0.5 s case is a test artefact (forced mic is sampled once a second; the real Lark is judged over the whole window) |
 | `fault conn_exists` while connected | ignored, as designed (5e241cc) |
 | Host: presence fuzz (3000 x 4000 ticks) | pass; catches planted bugs |
-| Release images | no test-fault strings |
-| 8 h random soak (`soak8h.log`) | running |
+| Release images (`release-52867ac`, S31 with AEC overlays, 32UE without) | no test-fault strings; S31 `9bb635c2…`, 32UE `6130fa52…` |
+| 8 h random soak (`soak8h.log`, 417 random events: 79 car, 114 mic, 77 Discord calls, 46 phone BT, 101 idle; music via rig AVRCP) | No reboots, no panics, no leak (S31 heap min flat; 32UE min 26,664 B all night). Settle: headset avg 5.0 s (max 12), A2DP 1.5 s (max 4), released 7.0 s (max 57) vs targets 20/30/90 s. 8 beeps, 6 grace cancels, 3 call moves. All 10 unrequested HFP drops and all 4 strikes were phone-BT-off. **But: the bench stalled for the last 2 h 35 min (Findings 4 and 5).** |
+| Orphaned-ACL recycle (`orphan_probe.py`: phone BT off, inject `fault conn_exists` while an A2DP page is in flight) | old firmware: FAIL (no recycle); **fixed in 52867ac**: 3/3 PASS, recycle 5 s after the page |
+| 3 h regression soak on 52867ac (`soak3h_fix.log`), now with stall detection | running |
 
 New code: 5e241cc (recycle/0x0b stats, `fault conn_exists`), fa52233 (fuzz test), e1b04b7
 (`tools/car_report.py`), ab99e3b (`docs/car-checklist-adaptive.md`), 698cd23 (portable-core CI
 fix: `M_PI` under strict C11), b0bbf24 (slow return for a flaky mic), 51de6af (one beep per
-minute).
+minute), 52867ac (orphaned-ACL recycle now fires during A2DP pages).
 
 **Findings for Brian (decisions):**
 1. **Car lost mid-call** (car BT drops while the bridge stays powered): HFP is kept by the spec,
@@ -113,15 +115,37 @@ minute).
    HFP reconnects and Android moves the live call into the car. The S31 cannot see a call
    without HFP. Probably wanted; it does break "no automatic return mid-call".
 3. **32UE heap dip:** min free fell to 10.8 KB once, when the car dropped while music was
-   streaming (free 55-63 KB otherwise, no leak over 20 min). The soak watches for it again.
+   streaming (free 55-63 KB otherwise, no leak over 20 min). Not seen again in the 8 h soak
+   (min 26,664 B from boot, never lower).
+4. **Orphaned ACL was never recycled (fixed, 52867ac).** At +5:23 of the soak, the phone's
+   inbound connect collided with the S31's outbound A2DP page and the controller kept a
+   half-open ACL (0x0b Conn Exists, "rcvd ACL for unknown handle"). e9e89c6's recycle was
+   meant for exactly this but could not fire: the A2DP profile sits in CONNECTING for the
+   whole 0x0b retry loop, and the old rule re-baselined the counter on every tick of it. It
+   only ever worked with the injected fault on an HFP page. The orphan cleared by itself
+   69 s later when the phone dropped it.
+5. **Nobody pages anybody (decision needed).** After that collision, Android logged
+   `autoConnect(): There was no A2DP/HFP device to auto connect to` and stopped
+   auto-connecting LarkBridge when Bluetooth came on (`mIsA2dpProfileConnectedFail=true`).
+   With no phone, the 32UE does not page the car (8f0fdff); with no car, the S31 does not
+   page the phone. The bench sat idle for 2 h 35 min. One tap on LarkBridge in the phone's
+   Bluetooth settings recovered everything in under a second.
+   - In the car this is broken by a power cycle (the bridge boots with the ignition and
+     the 32UE pages the car), or by a head unit that pages its last device. The rig never
+     pages (it shows the 32UE as not paired), so the bench is the worst case.
+   - Options: (a) accept it, since the car's power cycle covers it; (b) 32UE pages the car
+     every few minutes while released, if that does not steal the car from other phones;
+     (c) S31 pages the phone at a low rate while released. (b) or (c) changes "offer only
+     what's connected" only for the pairing link, never the profiles.
 
 ## Remaining work
 
-1. **Optional with the 9 Pro:** rerun `_approve\larkbridge_test_phases_claude.py --phone-retry` (default phone = 9 Pro) to see whether its earlier 0x0b orphan recurs and the recycle clears it.
+0. **Bench → 9 Pro:** after the 3 h soak, write `nvs-backup-9pro-20261204s31_nvs_9pro_a.bin` to the S31 at 0x9000, check `peer_bound`, and make the 7a forget LarkBridge.
+1. **Optional with the 9 Pro:** rerun `_approvearkbridge_test_phases_claude.py --phone-retry` (default phone = 9 Pro). The recycle now also fires on A2DP pages (52867ac).
 2. ~~Real Lark TX check~~ **PASS 2026-12-04:** TX on → mic live in 1.2 s, HFP up 4.8 s after switch-on; TX off → HFP dropped 11 s later, A2DP kept (`lark_bridge-evidence/phase0/txwatch.out`).
 3. **Real phone call** on the 9 Pro with the Lark TX turned off mid-call, as a final confirmation of the beep and the call move.
 4. **Car test (Brian):**
-   - Flash `release-709e804`, run `car_capture.py`, and walk the checklist in the plan's Phase 5.
+   - Flash `release-52867ac`, run `car_capture.py`, and walk `docs/car-checklist-adaptive.md`; afterwards run `tools/car_report.py` on the capture.
    - Then update `firmware/docs/HANDOFF.md`, the qualification matrix and the PR #4 description, and delete this file.
 
 Known design choices (see the plan's Phase 1 notes):
