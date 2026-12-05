@@ -1,0 +1,2 @@
+# A/B experiment: allow sniff again (pre-2026-12-03 behaviour).
+CONFIG_LARKBRIDGE_S31_DISABLE_SNIFF=n

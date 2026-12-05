@@ -1,0 +1,25 @@
+idf_component_register(
+    SRCS
+        "app_main.c"
+        "output_audio.c"
+        "output_avrcp_meta.c"
+        "output_meta_cache.c"
+        "output_bluetooth.c"
+        "output_control.c"
+        "output_hfp_ag.c"
+        "output_peer_store.c"
+        "output_policy.c"
+        "output_sink_policy.c"
+        "output_telemetry.c"
+    INCLUDE_DIRS "."
+    REQUIRES
+        bt
+        common
+        esp_app_format
+        esp_driver_gpio
+        esp_driver_i2s
+        esp_driver_uart
+        esp_timer
+        heap
+        nvs_flash
+)

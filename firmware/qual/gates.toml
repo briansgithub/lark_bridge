@@ -1,0 +1,324 @@
+# LarkBridge ESP32 gate registry, read by rig/esp/hil.py.
+#
+# See firmware/docs/qualification-matrix.md for the gate definitions.
+# Automated measurement thresholds are recorded with the gate.
+#
+#   tier     T0 host test · T1 build · T2 smoke on hardware · T3 rig-automated
+#            · T4 acoustic/real-peer fixture · T5 car/person
+#   needs    gates that must be PASS first
+#   human    true when a person must act (see firmware/qual/human-queue.md)
+#   resets   true when running the gate resets or reflashes a board
+#   status   last recorded verdict: PENDING | PASS | FAIL | PARTIAL; evidence
+#            names the result directory or record
+#   reducer  hil.py reducer; "manual" gates are recorded with arrival.py
+
+schema = 1
+
+[gates.T0-host]
+title = "Host C tests (ctest in the pinned IDF container)"
+tier = "T0"
+needs = []
+human = false
+resets = false
+reducer = "manual"
+status = "PASS"
+evidence = "overnight-2026-11-24: 5/5 ctest at the Stage B commits"
+
+[gates.T1-build]
+title = "Pinned ESP-IDF builds of both targets (release + test images)"
+tier = "T1"
+needs = ["T0-host"]
+human = false
+resets = false
+reducer = "manual"
+status = "PASS"
+evidence = "firmware/qual/review-2026-11-24.md#verification (pinned v6.0.2 / v6.1-rc1, release + test, clean 209f25a)"
+
+[gates.H0]
+title = "Visual identity and antenna"
+tier = "T5"
+needs = []
+human = true
+resets = false
+reducer = "manual"
+status = "PASS"
+evidence = "../lark_bridge-evidence/20261124-H0-photo/record.md (Brian photo 2026-11-24; 32UE U.FL to external antenna; SKU/revision from H1 boot identity)"
+
+[gates.H1]
+title = "Independent flash/boot"
+tier = "T2"
+needs = ["T1-build"]
+human = false
+resets = true
+reducer = "manual"
+status = "PASS"
+evidence = "lark_bridge-evidence/20261124T042154-H1-s31-boot-lark-attached, 20261124T042953-H1-output-devkitc-boot (057eb3c)"
+
+[gates.T2-smoke-s31]
+title = "S31 test image: flash app-only, boot JSON matches the manifest"
+tier = "T2"
+board = "s31"
+needs = ["H1", "T1-build"]
+human = false
+resets = true
+reducer = "t2_smoke"
+seconds = 20
+status = "PASS"
+evidence = "docs/experiments/results/E21/20261124T110145Z-T2-smoke-s31"
+
+[gates.T2-smoke-output]
+title = "Output test image: flash app-only, boot JSON matches the manifest"
+tier = "T2"
+board = "output"
+needs = ["H1", "T1-build"]
+human = false
+resets = true
+reducer = "t2_smoke"
+seconds = 20
+status = "PASS"
+evidence = "docs/experiments/results/E21/20261124T110400Z-T2-smoke-output"
+
+[gates.stageB-exit]
+title = "Stage B exit: T2 smoke passes on both boards with no person present"
+tier = "T2"
+needs = ["T2-smoke-s31", "T2-smoke-output"]
+human = false
+resets = false
+reducer = "all_needs"
+status = "PASS"
+evidence = "T2-smoke-s31 and T2-smoke-output PASS, unattended, 2026-11-24 06:01-06:05 ET"
+
+[gates.BT-soak]
+title = "Passive Pixel<->S31 ACL soak (136 kHz RC slow clock check)"
+tier = "T3"
+board = "s31"
+needs = ["H1"]
+human = false
+resets = false
+reducer = "bt_soak"
+status = "PASS"
+evidence = "docs/experiments/results/E21/20261124T105554Z-BT-soak (124/124 polls up over 6h11m, 0 drops, 0 S31 resets)"
+
+[gates.H2]
+title = "UART protocol"
+tier = "T3"
+needs = ["stageB-exit", "harness"]
+human = false
+resets = true
+reducer = "h2h5"
+link_seconds = 60
+clean_seconds = 600
+post_seconds = 30
+hb_tolerance = 0.02
+hb_gap_ms = 1000
+coverage = 0.98
+status = "PASS"
+evidence = "docs/experiments/results/E21/20261125T212049Z-H2 (hil.py run H2 PASS: 10-min clean hb_rx=1188/1201, 0 timeouts/dec_err/proto_err, 8/8 malformed frame faults rejected dec_err=1 proto_err=1, uart_dup exec=1 dup=2, 30s post clean)"
+
+[gates.harness]
+title = "Six-wire harness fitted and continuity-checked (wiring.md)"
+tier = "T5"
+needs = []
+human = true
+resets = false
+reducer = "manual"
+status = "PENDING"
+
+[gates.H3]
+title = "Independent reset"
+tier = "T3"
+needs = ["H2"]
+human = false
+resets = true
+reducer = "h2h5"
+link_seconds = 60
+recovery_seconds = 60
+mute_max_ms = 1500
+status = "PARTIAL"
+evidence = "docs/experiments/results/E21/20261126T031015Z-H3 (3/4 sub-checks PASS: s31/uart_mute 1402ms/4.70s, s31/reboot 1400ms/5.31s, output/uart_mute 1430ms/4.55s; output/reboot accepted new session & recovered in 4.27s faster than 1.4s heartbeat timeout; Pixel & MP43247 bonds + audio preserved)"
+
+[gates.H4]
+title = "I2S electrical/PCM"
+tier = "T3"
+needs = ["H2"]
+human = false
+resets = false
+reducer = "h2h5"
+link_seconds = 60
+silence_seconds = 10
+coverage = 0.98
+tap_tolerance = 0.02
+analyzer_rate = 24000000
+sample_rate_ppm = 1000
+tone_hz_tolerance = 1
+amplitude_tolerance = 0.01
+status = "PASS"
+evidence = "firmware/qual/bench-report-2026-11-24-night.md#h4 (scored from PCM taps and FIFO telemetry; logic analyzer waived by Brian 2026-11-24)"
+
+[gates.analyzer]
+title = "Logic analyzer clipped onto the harness (hil-rig.md 3.2)"
+tier = "T5"
+needs = ["harness"]
+human = true
+resets = false
+reducer = "manual"
+status = "PENDING"
+
+[gates.H5]
+title = "FIFO/drift, 30 min"
+tier = "T3"
+needs = ["H4", "fake-car"]
+human = false
+resets = false
+reducer = "h2h5"
+link_seconds = 60
+warmup_seconds = 60
+stream_seconds = 1800
+coverage = 0.98
+fifo_low = 1024
+fifo_high = 7168
+ppm_limit = 500
+recording_segment_seconds = 30
+recording_min_amplitude = 0.01
+status = "PASS"
+evidence = "docs/experiments/results/E21/20261126T034851Z-H5 (hil.py run H5 PASS on MP43247 c9:5c:fd:6e:28:46: 1800.4s continuous stream, fifo 3204-4853 within [1024,7168], max_abs_ppm=184 < 500, under=0 over=0 i2s_err=0)"
+
+[gates.fake-car]
+title = "Rig Pi on its own rig SD card, fake car provisioned (rig/esp/pi-image)"
+tier = "T5"
+needs = []
+human = true
+resets = false
+reducer = "manual"
+status = "PASS"
+evidence = "firmware/qual/rig-bringup-2026-11-25.md (larkbridge-rig Trixie 64-bit, rig-selftest 13/13 PASS, PipeWire larkbridge_fake_car, SWD 1000 kHz)"
+
+[gates.H6]
+title = "LARK UAC1"
+tier = "T3"
+board = "s31"
+needs = ["H1"]
+human = false
+resets = false
+reducer = "h6_uac"
+seconds = 1800
+status = "PASS"
+evidence = "firmware/qual/overnight-report-2026-11-25.md (P7 Pico fake-Lark 100/100 reconnects + 1800.1s soak PASS: 0 read/xfer errors, 0 reboots, 141,547 rx pkts, rms=2317; 5/5 negative USB profiles PASS; P9 real Hollyland Lark A1 PASS 10/10 USB replugs in 2.83-6.04s + 5/5 TX cycles, 0 read/xfer/lost/CHECK_SHORT errors in ../lark_bridge-evidence/20261125-h6-p9-fixed/)"
+
+[gates.H7]
+title = "Output Bluetooth (fake car at T3, speaker/car at T4/T5)"
+tier = "T3"
+needs = ["H1", "fake-car"]
+human = false
+resets = false
+reducer = "manual"
+status = "PASS"
+evidence = "firmware/qual/overnight-report-2026-11-25.md (LarkRig Fake Car B8:27:EB:43:8D:51, live Pixel A2DP audio rms=67.0 peak=100 0.0% clip on a0d75996029d-test)"
+
+[gates.H8]
+title = "Pixel media"
+tier = "T3"
+needs = ["H5", "H7", "pixel-harness"]
+human = false
+resets = false
+reducer = "manual"
+status = "PASS"
+evidence = "../lark_bridge-evidence/20261125-auto-gates/h8-pass/summary.json & h8-fake-car.wav (s31_32ue_streaming PASS 60.5s + earlier 180.6s stream: under=0 over=0 i2s_err=0, 20,673/62,012 nonzero output blocks; mid-stream Pi fake-car stereo WAV 48kHz/2ch rms_l=73.2 rms_r=36.4 0.0% clip)"
+
+[gates.pixel-harness]
+title = "Pixel harness app installed and granted (rig/esp/pixel-harness)"
+tier = "T2"
+needs = []
+human = false
+resets = false
+reducer = "manual"
+status = "PASS"
+evidence = "dev.larkbridge.harness installed and exercised on Pixel 7a 3C081JEHN14930 (H7/H9/H11/H12)"
+
+[gates.H9]
+title = "Pixel call"
+tier = "T3"
+needs = ["H8"]
+human = false
+resets = false
+reducer = "manual"
+status = "PASS"
+evidence = "firmware/qual/overnight-report-2026-11-25.md (10-min self-managed call AEC-off baseline on a0d75996029d-test, 0 resets, 0 hb timeouts, mid-call fake-car WAV rms=12658.0 0.0% clip)"
+
+[gates.H10]
+title = "LARK call + AEC"
+tier = "T4"
+needs = ["H6", "H9"]
+human = true
+resets = false
+reducer = "manual"
+status = "PASS"
+evidence = "firmware/qual/h10-aec-2026-11-25.md & ../lark_bridge-evidence/20261125-h10-qual-pass/ (real Hollyland Lark A1 + MP43247 1 ft acoustic fixture + Pixel 7a; ESP-SR VOIP_LOW_COST 16 ms frames at 615 ms calibrated delay: 3 consecutive 34 s runs mean ERLE 22.29 / 22.00 / 20.48 dB [min 15.07, max 28.41 dB], 0/1,544,704 clips [0.00000%], starve=0, output_drop=0, resync=0, max_us=5.6-6.2 ms, 81 KB free internal SRAM; fail-to-silence PASS on route_silence, lark_lost [472/472 Pixel uplink silent windows, rms=1.25 / -88.4 dBFS], and call_end)"
+
+[gates.H11]
+title = "Audio focus"
+tier = "T3"
+needs = ["H9"]
+human = false
+resets = false
+reducer = "manual"
+status = "PASS"
+evidence = "firmware/qual/overnight-report-2026-11-25.md (10/10 call audio-focus interruptions A2DP->HFP->A2DP on a0d75996029d-test, 0 resets)"
+
+[gates.H12]
+title = "Steering controls"
+tier = "T5"
+needs = ["H7", "H8"]
+human = true
+resets = false
+reducer = "manual"
+status = "PARTIAL"
+evidence = "firmware/qual/overnight-report-2026-11-25.md (T3 fake-car AVRCP 4/4 play/pause/next/prev PASS on a0d75996029d-test; T5 real car still pending)"
+
+[gates.H13]
+title = "RF coexistence"
+tier = "T4"
+needs = ["H9"]
+human = true
+resets = false
+reducer = "manual"
+status = "PENDING"
+
+[gates.H14]
+title = "Fault injection"
+tier = "T3"
+needs = ["H11"]
+human = false
+resets = true
+reducer = "manual"
+status = "PASS"
+evidence = "firmware/qual/overnight-report-2026-11-25.md (D4 fixed in c73c95f; h14_adapter_cycles PASS 10/10 in 2.06-7.03s in ../lark_bridge-evidence/20261125-d4-fix-clean/h14 plus 10/10 in 1.41-3.48s in 20261125-d4-fix/h14; live bt_recycle recovery PASS in 11.08s; 0 stalls, 0 ACL collisions)"
+
+[gates.H15]
+title = "Repetition, ten cycles"
+tier = "T3"
+needs = ["H14"]
+human = false
+resets = true
+reducer = "manual"
+status = "PASS"
+evidence = "../lark_bridge-evidence/20261125-h15-ten-cycles/ (10/10 end-to-end cycles PASS on 136be89: A2DP media -> HFP call + active VOIP_LOW_COST NORMAL AEC [mean ERLE 16.02-19.50 dB, peak 20.97 dB] -> teardown, 0 clips, 0 resync/starve/drop, 0 UAC/out_over/i2s errors, 0 Pixel read gaps >= 100 ms; Cycle 5 S31 reboot recovered in 9.51 s, Cycle 10 32UE reboot recovered in 0.5 s)"
+
+[gates.H16]
+title = "Endurance, 3,600 s active call"
+tier = "T3"
+needs = ["H15", "H10"]
+human = false
+resets = false
+reducer = "manual"
+status = "PARTIAL"
+evidence = "../lark_bridge-evidence/20261125-h16-endurance-3600s/ (full 3600s active-call production soak on 136be89: 0 resets, 0 panics, 1800 active AEC windows mean ERLE 19.21 dB [min 11.00, max 23.96], 0/57,600,000 clips, 0 resync/starve/drop/UAC/32UE errors, 0 bytes warm heap drop on S31 [16,393,196 B total / 81,008 B internal], 32UE heap +8,728 B, 0 Pixel read gaps >= 100 ms [max 35 ms]; 10 brief 2.5 ms s_aec_output_ring burst underruns at t=863/1922/3107 s triggered fix raising s_aec_output_ring band to [96, 176] ms — needs clean 3600s rerun to promote to PASS)"
+
+[gates.H17]
+title = "Vehicle power"
+tier = "T5"
+needs = ["H16"]
+human = true
+resets = true
+reducer = "manual"
+status = "PENDING"
