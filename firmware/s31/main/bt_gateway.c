@@ -999,15 +999,18 @@ static void reconnect_worker(void *context)
                                                  memory_order_acq_rel);
 #endif
         /* A page that only ever got 0x0b means the controller still holds an
-         * orphaned ACL to the phone; only HCI_Reset clears it. */
+         * orphaned ACL to the phone; only HCI_Reset clears it. Pages in flight
+         * (CONNECTING) do not reset the count: the 0x0b retries happen inside one. */
         uint32_t conn_exists = larkbridge_conn_exists_count();
-        if (!real_both_down) {
-            conn_exists_seen = conn_exists;
-        } else if (conn_exists - conn_exists_seen >= S31_BT_CONN_EXISTS_RECYCLE &&
-                   s31_reconnect_cooldown_elapsed(has_recycled, last_recycle_ms, current_ms)) {
+        uint32_t conn_exists_before = conn_exists_seen;
+        bool real_profile_up = hfp_state == ESP_HF_CLIENT_CONNECTION_STATE_CONNECTED ||
+                               hfp_state == ESP_HF_CLIENT_CONNECTION_STATE_SLC_CONNECTED ||
+                               a2dp_state == ESP_A2D_CONNECTION_STATE_CONNECTED;
+        if (s31_conn_exists_should_recycle(
+                &conn_exists_seen, conn_exists, real_profile_up, real_both_down,
+                s31_reconnect_cooldown_elapsed(has_recycled, last_recycle_ms, current_ms))) {
             ESP_LOGW(TAG, "%u pages hit 0x0b (connection exists) with no profile up",
-                     (unsigned int)(conn_exists - conn_exists_seen));
-            conn_exists_seen = conn_exists;
+                     (unsigned int)(conn_exists - conn_exists_before));
             force_recycle = true;
         }
         if (force_recycle) {

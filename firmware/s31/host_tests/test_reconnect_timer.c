@@ -62,6 +62,33 @@ int main(void)
     CHECK(s31_reconnect_should_recycle(2U, false, true));
     CHECK(!s31_reconnect_should_recycle(2U, true, false));
 
+    /* Orphaned-ACL watch. Soak 2026-12-04: one A2DP page got 0x0b six times while
+     * the profile sat in CONNECTING; the old rule re-baselined on every tick of
+     * the page and never recycled, leaving the orphan for 69 s. */
+    {
+        const uint32_t n = (uint32_t)S31_BT_CONN_EXISTS_RECYCLE;
+        uint32_t seen = 0U;
+        CHECK(!s31_conn_exists_should_recycle(&seen, 3U, true, false, true));
+        CHECK(seen == 3U); /* a profile up moves the baseline */
+        for (uint32_t c = 4U; c < 3U + n; ++c) {
+            CHECK(!s31_conn_exists_should_recycle(&seen, c, false, false, true)); /* mid-page */
+        }
+        CHECK(!s31_conn_exists_should_recycle(&seen, 3U + n, false, false, true));
+        CHECK(seen == 3U); /* CONNECTING does not reset it */
+        CHECK(!s31_conn_exists_should_recycle(&seen, 3U + n, false, true, false)); /* cooldown */
+        CHECK(s31_conn_exists_should_recycle(&seen, 3U + n, false, true, true));
+        CHECK(seen == 3U + n);
+        CHECK(!s31_conn_exists_should_recycle(&seen, 3U + n, false, true, true)); /* once */
+        CHECK(!s31_conn_exists_should_recycle(&seen, 3U + 2U * n - 1U, false, true, true));
+        CHECK(s31_conn_exists_should_recycle(&seen, 3U + 2U * n, false, true, true));
+        /* An injected burst while connected is ignored. */
+        CHECK(!s31_conn_exists_should_recycle(&seen, 100U, true, false, true));
+        CHECK(!s31_conn_exists_should_recycle(&seen, 100U, false, true, true));
+        /* Counter wrap. */
+        seen = UINT32_MAX - 1U;
+        CHECK(s31_conn_exists_should_recycle(&seen, n - 2U, false, true, true));
+    }
+
     CHECK(s31_reconnect_cooldown_elapsed(false, 0U, 0U));
     CHECK(!s31_reconnect_cooldown_elapsed(true, UINT32_MAX - 1000U, 1000U));
     CHECK(!s31_reconnect_cooldown_elapsed(true, UINT32_MAX - 1000U,

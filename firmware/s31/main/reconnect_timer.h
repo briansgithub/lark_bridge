@@ -69,6 +69,27 @@ static inline bool s31_reconnect_cooldown_elapsed(bool has_recycled, uint32_t la
     return !has_recycled || (uint32_t)(now_ms - last_recycle_ms) >= S31_BT_RECONNECT_RECYCLE_COOLDOWN_MS;
 }
 
+/* Orphaned-ACL watch: true when `count` (pages that failed with HCI 0x0b) has
+ * grown by a full page's worth since a real profile was last up, and both
+ * profiles are idle (no request in flight). The baseline `*seen` follows the
+ * counter only while a profile is actually up: a page in progress (CONNECTING)
+ * must not reset it, because L2CAP's 0x0b retries all happen inside one
+ * request. On true the caller recycles and the baseline moves to `count`. */
+static inline bool s31_conn_exists_should_recycle(uint32_t *seen, uint32_t count,
+                                                  bool profile_up, bool both_idle,
+                                                  bool cooldown_ok)
+{
+    if (profile_up) {
+        *seen = count;
+        return false;
+    }
+    if (both_idle && cooldown_ok && count - *seen >= (uint32_t)S31_BT_CONN_EXISTS_RECYCLE) {
+        *seen = count;
+        return true;
+    }
+    return false;
+}
+
 /* Intentional-disconnect suppression (car UX feature 1). RAM only (bt_gateway.c
  * keeps it across crash/software resets in .noinit): a power
  * cycle starts clean. One user disconnect still auto-reconnects (H14 single
