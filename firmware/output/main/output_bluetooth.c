@@ -25,6 +25,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
 
 #define BT_EVENT_QUEUE_LENGTH 16U
@@ -348,7 +349,33 @@ static bool test_drop_event(const bt_event_t *event) {
     return true;
 }
 
+/* heap_squeeze: hold 1 KiB blocks until free heap is about 14 KiB, so the A2DP
+ * heap guard (pause < 16 KiB) must engage; heap_release frees them. */
+#define TEST_SQUEEZE_BLOCKS 96U
+#define TEST_SQUEEZE_TARGET_FREE 14336U
+static void *s_test_squeeze[TEST_SQUEEZE_BLOCKS];
+
+static bool test_heap_squeeze(bool squeeze) {
+    unsigned int held = 0U;
+    for (unsigned int i = 0U; i < TEST_SQUEEZE_BLOCKS; ++i) {
+        if (!squeeze) {
+            free(s_test_squeeze[i]);
+            s_test_squeeze[i] = NULL;
+        } else if (s_test_squeeze[i] == NULL &&
+                   heap_caps_get_free_size(MALLOC_CAP_8BIT) > TEST_SQUEEZE_TARGET_FREE + 1024U) {
+            s_test_squeeze[i] = malloc(1024U);
+        }
+        held += s_test_squeeze[i] != NULL;
+    }
+    ESP_LOGW(TAG, "TEST: heap %s: holding %u KiB, free %u B", squeeze ? "squeeze" : "release",
+             held, (unsigned int)heap_caps_get_free_size(MALLOC_CAP_8BIT));
+    return true;
+}
+
 bool output_bluetooth_test_fault(const char *kind) {
+    if (strcmp(kind, "heap_squeeze") == 0 || strcmp(kind, "heap_release") == 0) {
+        return test_heap_squeeze(kind[5] == 's');
+    }
     if (strcmp(kind, "bt_drop_disc") == 0) {
         atomic_store_explicit(&s_test_drop_disconnected, true, memory_order_release);
     } else if (strcmp(kind, "bt_drop_dstop") == 0) {
