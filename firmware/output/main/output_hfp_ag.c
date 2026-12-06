@@ -351,8 +351,12 @@ void output_hfp_ag_on_call_state(const bridge_call_state_t *state)
         return;
     }
     if (next != shown || (next == FAKE_CALL_INCOMING && !shown_incoming)) {
-        /* An outgoing call that skipped "dialing" still shows it first, as phones do. */
-        if (shown == FAKE_CALL_IDLE && next == FAKE_CALL_ALERTING) {
+        /* A call that skipped call setup still shows "dialing" first, as phones do:
+         * a car (the rig's PipeWire, at least) creates the call when callsetup
+         * moves, and ignores a bare +CIEV call=1. VoIP apps can go straight to
+         * active (soak iteration 12). */
+        if (shown == FAKE_CALL_IDLE &&
+            (next == FAKE_CALL_ALERTING || (next == FAKE_CALL_ACTIVE && !incoming))) {
             car_set(FAKE_CALL_DIALING, false, state->number, "phone");
         }
         car_set(next, incoming, state->number, "phone");
