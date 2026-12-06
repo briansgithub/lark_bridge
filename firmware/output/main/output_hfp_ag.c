@@ -68,12 +68,31 @@ static void log_dial(const esp_hf_cb_param_t *param)
 #if CONFIG_LARKBRIDGE_TEST_IMAGE
 /* Car call-button probe: play a phone with one fake call (see output_fake_call.h).
  * Laptop commands: fault call_in | call_out | call_active | call_end |
- * call_sco_keep | call_sco_drop | call_sco_open. */
+ * call_sco_keep | call_sco_drop | call_sco_open | call_hold | call_unhold. */
 #define FAKE_CALL_NUMBER "5550100"
 static portMUX_TYPE s_fake_mux = portMUX_INITIALIZER_UNLOCKED;
 static fake_call_state_t s_fake = FAKE_CALL_IDLE;
 static bool s_fake_incoming;
 static atomic_bool s_sco_keep;
+static atomic_bool s_hold_car;
+
+bool output_hfp_ag_probe_holds_car(void)
+{
+    return atomic_load(&s_hold_car);
+}
+
+/* The car's hands-free link dropped: a phone would forget the call too, and a
+ * stale state would show the car a phantom call on the next connection. */
+static void fake_forget(void)
+{
+    portENTER_CRITICAL(&s_fake_mux);
+    fake_call_state_t prev = s_fake;
+    s_fake = FAKE_CALL_IDLE;
+    portEXIT_CRITICAL(&s_fake_mux);
+    if (prev != FAKE_CALL_IDLE) {
+        ESP_LOGW(TAG, "CARCALL %s -> idle (car link dropped)", fake_call_state_name(prev));
+    }
+}
 
 static bool slc_peer(esp_bd_addr_t peer)
 {
@@ -143,6 +162,11 @@ bool output_hfp_ag_test_fault(const char *kind)
         ESP_LOGW(TAG, "CARCALL car SCO will be %s", kind[9] == 'k' ? "kept" : "dropped");
         return true;
     }
+    if (strcmp(kind, "call_hold") == 0 || strcmp(kind, "call_unhold") == 0) {
+        atomic_store(&s_hold_car, kind[5] == 'h');
+        ESP_LOGW(TAG, "CARCALL car %s without a phone", kind[5] == 'h' ? "kept" : "released as usual");
+        return true;
+    }
     esp_bd_addr_t peer;
     if (!slc_peer(peer)) {
         ESP_LOGW(TAG, "CARCALL %s: no hands-free link to the car", kind);
@@ -176,6 +200,11 @@ bool output_hfp_ag_test_fault(const char *kind)
     (void)kind;
     return false;
 }
+
+bool output_hfp_ag_probe_holds_car(void)
+{
+    return false;
+}
 #endif
 
 /* Runs in the Bluedroid BTC task. */
@@ -198,6 +227,9 @@ static void hfp_ag_callback(esp_hf_cb_event_t event, esp_hf_cb_param_t *param)
             output_bluetooth_note_hfp_peer(param->conn_stat.remote_bda, true);
         } else if (state == ESP_HF_CONNECTION_STATE_DISCONNECTED) {
             output_bluetooth_note_hfp_peer(param->conn_stat.remote_bda, false);
+#if CONFIG_LARKBRIDGE_TEST_IMAGE
+            fake_forget();
+#endif
         }
         break;
     }
@@ -335,6 +367,7 @@ esp_err_t output_hfp_ag_init(void)
     atomic_init(&s_slc_up, false);
 #if CONFIG_LARKBRIDGE_TEST_IMAGE
     atomic_init(&s_sco_keep, false);
+    atomic_init(&s_hold_car, false);
 #endif
     if (!s_enabled) {
         ESP_LOGI(TAG, "HFP Audio Gateway off (hfp_ag 0)");

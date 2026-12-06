@@ -1521,7 +1521,8 @@ static void bluetooth_worker(void *context) {
         }
         bool was_released = s_car_release.released;
         output_car_release_step(&s_car_release, current_ms,
-                                !pairing_open() && output_control_phone_absent(),
+                                !pairing_open() && output_control_phone_absent() &&
+                                    !output_hfp_ag_probe_holds_car(),
                                 s_state == BT_STATE_CONNECTED || output_hfp_ag_slc_up());
         atomic_store_explicit(&s_car_released_for_phone, s_car_release.released,
                               memory_order_release);

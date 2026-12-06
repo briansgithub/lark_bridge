@@ -24,5 +24,7 @@ bool output_hfp_ag_slc_up(void);
 void output_hfp_ag_disconnect(void);
 /* Test image: car call-button probe commands (`fault call_*`); false elsewhere. */
 bool output_hfp_ag_test_fault(const char *kind);
+/* Test image: `fault call_hold` keeps the car connected with no phone on the S31. */
+bool output_hfp_ag_probe_holds_car(void);
 
 #endif
