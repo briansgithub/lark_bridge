@@ -7,6 +7,7 @@
 #include "esp_bt_device.h"
 #include "esp_bt_main.h"
 #include "esp_gap_bt_api.h"
+#include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
@@ -479,6 +480,13 @@ static void avrcp_callback(esp_avrc_tg_cb_event_t event, esp_avrc_tg_cb_param_t 
 }
 
 static atomic_uint_fast32_t s_last_pull_ms;
+static output_heap_guard_t s_heap_guard; /* A2DP media task only. */
+static atomic_uint s_heap_guard_pauses;
+static atomic_bool s_heap_guard_paused;
+
+uint32_t output_bluetooth_heap_guard_pauses(void) {
+    return atomic_load_explicit(&s_heap_guard_pauses, memory_order_relaxed);
+}
 
 static int32_t a2dp_data_callback(uint8_t *data, int32_t length) {
     if (length > 0) {
@@ -490,6 +498,18 @@ static int32_t a2dp_data_callback(uint8_t *data, int32_t length) {
     }
     if (data == NULL || length == 0) {
         return 0;
+    }
+    bool paused = output_heap_guard_step(
+        &s_heap_guard, (uint32_t)heap_caps_get_free_size(MALLOC_CAP_8BIT));
+    if (paused != atomic_load_explicit(&s_heap_guard_paused, memory_order_relaxed)) {
+        atomic_store_explicit(&s_heap_guard_paused, paused, memory_order_relaxed);
+        atomic_store_explicit(&s_heap_guard_pauses, (unsigned int)s_heap_guard.pauses,
+                              memory_order_relaxed);
+        ESP_LOGW(TAG, "A2DP heap guard %s (free heap %u B)", paused ? "paused feeding" : "resumed",
+                 (unsigned int)heap_caps_get_free_size(MALLOC_CAP_8BIT));
+    }
+    if (paused) {
+        return 0; /* the stack frees the empty buffer instead of queueing it */
     }
     (void)memset(data, 0, (size_t)length);
     unsigned int format = atomic_load_explicit(&s_pcm_format, memory_order_acquire);

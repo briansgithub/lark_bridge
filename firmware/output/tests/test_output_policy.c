@@ -65,6 +65,19 @@ int main(void) {
     output_car_release_step(&car, 32000U, false, false);
     CHECK(!car.released);
 
+    /* A2DP heap guard: pause below 16 KiB, resume at 24 KiB (hysteresis). */
+    output_heap_guard_t guard = {0};
+    CHECK(!output_heap_guard_step(&guard, 55000U));
+    CHECK(!output_heap_guard_step(&guard, OUTPUT_A2DP_HEAP_PAUSE_BYTES));
+    CHECK(output_heap_guard_step(&guard, OUTPUT_A2DP_HEAP_PAUSE_BYTES - 1U));
+    CHECK(guard.pauses == 1U);
+    CHECK(output_heap_guard_step(&guard, 2568U)); /* the soak's failure point */
+    CHECK(output_heap_guard_step(&guard, OUTPUT_A2DP_HEAP_RESUME_BYTES - 1U));
+    CHECK(!output_heap_guard_step(&guard, OUTPUT_A2DP_HEAP_RESUME_BYTES));
+    CHECK(guard.pauses == 1U);
+    CHECK(output_heap_guard_step(&guard, 1000U));
+    CHECK(guard.pauses == 2U);
+
     (void)puts("output policy tests passed");
     return 0;
 }

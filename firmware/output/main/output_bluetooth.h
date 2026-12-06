@@ -32,6 +32,8 @@ bool output_bluetooth_stack_ready(void);
 uint8_t output_bluetooth_avrc_sdp_mode(void);
 bool output_bluetooth_peer_connected(void);
 bool output_bluetooth_car_released_for_phone(void);
+/* Times the A2DP heap guard paused feeding since boot. */
+uint32_t output_bluetooth_heap_guard_pauses(void);
 bool output_bluetooth_audio_streaming(void);
 /* The HFP AG reports a car's hands-free link (service level up/down). A car that
  * paired by searching for a phone opens only hands-free; we then open A2DP to it. */

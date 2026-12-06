@@ -27,6 +27,18 @@ void output_car_release_step(output_car_release_t *state, uint32_t now_ms,
     }
 }
 
+bool output_heap_guard_step(output_heap_guard_t *guard, uint32_t free_bytes) {
+    if (guard->paused) {
+        if (free_bytes >= OUTPUT_A2DP_HEAP_RESUME_BYTES) {
+            guard->paused = false;
+        }
+    } else if (free_bytes < OUTPUT_A2DP_HEAP_PAUSE_BYTES) {
+        guard->paused = true;
+        ++guard->pauses;
+    }
+    return guard->paused;
+}
+
 void output_policy_init(output_policy_t *policy, uint32_t heartbeat_timeout_ms) {
     if (policy == NULL) {
         return;
