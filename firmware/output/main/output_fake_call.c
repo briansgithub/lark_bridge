@@ -1,0 +1,76 @@
+#include "output_fake_call.h"
+
+fake_call_step_t fake_call_on_car(fake_call_state_t state, fake_call_car_cmd_t cmd)
+{
+    fake_call_step_t step = {true, state};
+    switch (cmd) {
+    case FAKE_CALL_CAR_ANSWER:
+        if (state == FAKE_CALL_INCOMING) {
+            step.next = FAKE_CALL_ACTIVE;
+        }
+        break;
+    case FAKE_CALL_CAR_HANGUP:
+        step.next = FAKE_CALL_IDLE;
+        break;
+    case FAKE_CALL_CAR_DIAL:
+        if (state == FAKE_CALL_IDLE) {
+            step.next = FAKE_CALL_DIALING;
+        } else {
+            step.accept = false;
+        }
+        break;
+    default:
+        step.accept = false;
+        break;
+    }
+    return step;
+}
+
+fake_call_ind_t fake_call_indicators(fake_call_state_t state, bool incoming_origin)
+{
+    fake_call_ind_t ind = {0, 0, 0, -1, incoming_origin ? 1 : 0};
+    switch (state) {
+    case FAKE_CALL_INCOMING:
+        ind.callsetup = 1;
+        ind.clcc_status = 4; /* incoming */
+        ind.clcc_incoming = 1;
+        break;
+    case FAKE_CALL_DIALING:
+        ind.callsetup = 2;
+        ind.clcc_status = 2;
+        ind.clcc_incoming = 0;
+        break;
+    case FAKE_CALL_ALERTING:
+        ind.callsetup = 3;
+        ind.clcc_status = 3;
+        ind.clcc_incoming = 0;
+        break;
+    case FAKE_CALL_ACTIVE:
+        ind.num_active = 1;
+        ind.call = 1;
+        ind.clcc_status = 0;
+        break;
+    case FAKE_CALL_IDLE:
+    default:
+        break;
+    }
+    return ind;
+}
+
+const char *fake_call_state_name(fake_call_state_t state)
+{
+    switch (state) {
+    case FAKE_CALL_IDLE:
+        return "idle";
+    case FAKE_CALL_INCOMING:
+        return "incoming";
+    case FAKE_CALL_DIALING:
+        return "dialing";
+    case FAKE_CALL_ALERTING:
+        return "alerting";
+    case FAKE_CALL_ACTIVE:
+        return "active";
+    default:
+        return "?";
+    }
+}

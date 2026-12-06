@@ -6,6 +6,7 @@ idf_component_register(
         "output_meta_cache.c"
         "output_bluetooth.c"
         "output_control.c"
+        "output_fake_call.c"
         "output_hfp_ag.c"
         "output_peer_store.c"
         "output_policy.c"
