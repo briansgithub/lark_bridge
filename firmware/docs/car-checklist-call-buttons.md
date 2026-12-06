@@ -67,3 +67,20 @@ Attach both logs and the printout to the PR. Flash the 32UE release image again 
   the car's call link.
 - Whether the talk button sends voice recognition (`hfp BVRA`) to the phone.
 - Whether the car offers contacts or recent calls without a phonebook (it should show none).
+
+## Optional second pass: real call forwarding (`call_fwd 1`)
+
+Only after the probe pass above, with Brian driving the 9 Pro. Flash the S31 and 32UE
+**call-forwarding test** images (PR #5, `firmware/docs/plan-call-forwarding-tests.md`), then
+type on the 32UE console `call_fwd 1`. The car's buttons now reach the phone, and the car
+shows the phone's real call. Call audio still stays on the phone in this build.
+
+1. `fwd hangup`: in a real call (a cellular call, not Discord: Discord ignores hang-up from a
+   car), press hang-up on the wheel. Expect the call to end on the phone.
+2. `fwd answer`: have someone call; press answer on the wheel. Expect the phone to pick up.
+3. `fwd dial`: dial only a number Brian approves (S31 console `call allow <number>` first; test
+   images refuse every other number). Expect the phone to place the call and the car to show it.
+4. `fwd talk`: press the talk button. Expect Assistant on the phone and the car's voice screen.
+
+Each note should say what the phone did, for example `fwd hangup: phone ended the call in 1 s`.
+Type `call_fwd 0` afterwards; the release image keeps forwarding off.

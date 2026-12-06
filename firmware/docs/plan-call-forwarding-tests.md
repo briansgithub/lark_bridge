@@ -48,6 +48,17 @@ command straight to the phone, skipping the 32UE. Then find out what the 7a does
 
 Any spike that fails on the 7a moves that case to "needs the 9 Pro with Brian".
 
+### Spike results (2026-12-06, Pixel 7a, no SIM; S31 test image `call phone ...`)
+
+| Spike | Result |
+|-------|--------|
+| S1 hang-up in a Discord call | Phone answers OK and reports call=0, then Discord re-registers its call within about 1 s (callsetup 2, 3, call=1). Discord stays in the channel (2/2). **The car cannot end a Discord call**; expected to work for cellular calls (9 Pro, case 15). |
+| S2 Discord DM ring | Not run: needs a second person to call. |
+| S3 dial 5550100 | Phone OK; callsetup 2 then 3 then 0 within 0.4 s (no SIM); telecom lists an outgoing call. Nothing stuck. |
+| S4 voice 1 / voice 0 | Reaches Android. On the 7a a "Complete action using Google / Tasker" chooser opens and the phone answers ERROR after 5 s if nobody picks. With Google picked, Assistant opens, the phone opens SCO and reports +BVRA 1 then 0. A phone with one assistant app should not show the chooser. |
+| S5 redial | **Phone OK: it redials its own last number**, which no bridge allowlist can check. Test images now refuse REDIAL until `call allow redial` (RAM only). |
+| S6 DTMF 5 in a Discord call | Phone OK (2/2). |
+
 ## Step 2: firmware slices, each testable on its own
 
 1. **Link messages** (`bridge_protocol.h`), behind a new capability bit
@@ -122,6 +133,26 @@ It also times the car command against the phone state change.
 | 12 | S31 reboot mid-call | 7a | 32UE clears the mirror; the phone's call is unaffected |
 | 13 | Car reconnects mid-call | 7a | Car sees the active call straight away (CIND) |
 | 14 | 2 h soak: `soak2.py` adds car hang-up and phone join/leave events | 7a | No desync; no reboots; heap unchanged |
+
+### Bench results (2026-12-06, 7a, firmware 6f5b483 + 68f69c8, `phase0/callfwd_bench.py`)
+
+| # | Result | Measured |
+|---|--------|----------|
+| 1 | PASS (chain) | Car CHUP reaches the phone (OK); Discord stays in the call (spike S1), and car and phone agree that it continues. |
+| 2 | PASS | S31 sees call=1, then 0.06 s later the car is shown the active call. |
+| 3 | PASS | S31 sees call=0, then 0.06 s later the car's call ends. |
+| 4 | PASS | Car ATD 5550100 answered OK in 1.2 s; the call shows dialing, alerting, then ends; nothing stuck. |
+| 5 | PASS | Redial refused (ERROR) in 0.3 s until `call allow redial`; then OK in 0.6 s and clean. |
+| 6 | PASS after fix | Car +BVRA 1 and 0 reach the car. Fixed in 68f69c8: the phone confirms AT+BVRA=1 with OK only. |
+| 7 | PASS | Car VTS 5 in a call: phone OK. |
+| 8 | PASS | No phone HFP: car ATD gets ERROR in 0.3 s; ATA/CHUP never reach the phone, even after it returns. |
+| 9 | PASS | UART mute 3 s: the car's call ends (link timeout), and the real call is back after the link returns. |
+| 10 | PASS | CHUP, CHUP, ATA, CHUP in a row: 4 sent, 4 received, 4 ACKs; all views agree. |
+| 11 | PASS | Lark mic lost: the S31 drops the phone's HFP and the car's call ends. |
+| 12 | PASS | S31 reboot: the car's call ends at the link timeout; the phone stays in the call, and the car shows it again about 14 s later, once the phone's HFP is back. |
+| 13 | PASS | Car reconnects mid-call: AT+CIND? answered call=1, and the rig shows the call as active. |
+
+No reboots, stack recycles or strikes in any case.
 
 With Brian and the 9 Pro (has a SIM):
 
