@@ -8,6 +8,7 @@
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 #include "output_bluetooth.h"
 #include "output_control.h"
 #include "output_fake_call.h"
@@ -20,6 +21,8 @@ static const char *TAG = "output_hfp_ag";
 #define PHONE_STATE_STALE_MS 7000U
 /* ATD/BLDN wait this long for the phone's answer before the car gets ERROR. */
 #define DIAL_ANSWER_TIMEOUT_MS 4000U
+/* Least time between two call-state changes shown to the car. */
+#define CAR_INDICATOR_GAP_MS 100U
 
 static bool s_enabled = true;
 static atomic_bool s_call_fwd;
@@ -163,6 +166,15 @@ static void car_set(fake_call_state_t next, bool incoming, const char *number, c
                  fake_call_state_name(next), cause);
         return;
     }
+    /* Space indicator changes like a phone does. A burst (+CIEV callsetup, call,
+     * callsetup within 2 ms) left the rig's hands-free unit ignoring calls until
+     * it restarted (btmon, soak 3); a car's stack may be as fragile. */
+    static uint32_t last_ms;
+    uint32_t since = now_ms() - last_ms;
+    if (since < CAR_INDICATOR_GAP_MS) {
+        vTaskDelay(pdMS_TO_TICKS(CAR_INDICATOR_GAP_MS - since));
+    }
+    last_ms = now_ms();
     fake_call_ind_t ind = fake_call_indicators(next, incoming);
     esp_hf_call_status_t call = ind.call ? ESP_HF_CALL_STATUS_CALL_IN_PROGRESS
                                          : ESP_HF_CALL_STATUS_NO_CALLS;
