@@ -161,7 +161,7 @@ minute), 52867ac (orphaned-ACL recycle now fires during A2DP pages).
 
 ## Remaining work
 
-0. **Bench → 9 Pro (again):** restored once on 2026-12-04, then the S31 NVS was erased on 2026-12-05 to re-pair the 7a for the release-image soaks. At the end, write the 9 Pro backup (sha256 2d64dcd7…) back at 0x9000, check `peer_bound`, and make the 7a forget LarkBridge.
+0. **Bench → 9 Pro: done 2026-12-06.** The S31 has the 9 Pro bond again (backup sha256 2d64dcd7… written at 0x9000, `peer_bound: true` on release-e3f8d2a) and the 7a has forgotten LarkBridge. The S31 and 32UE run the release-e3f8d2a images.
 1. **Optional with the 9 Pro:** rerun `_approve\larkbridge_test_phases_claude.py --phone-retry` (default phone = 9 Pro). The recycle now also fires on A2DP pages (52867ac).
 2. ~~Real Lark TX check~~ **PASS 2026-12-04:** TX on → mic live in 1.2 s, HFP up 4.8 s after switch-on; TX off → HFP dropped 11 s later, A2DP kept (`lark_bridge-evidence/phase0/txwatch.out`).
 3. **Real phone call** on the 9 Pro with the Lark TX turned off mid-call, as a final confirmation of the beep and the call move.
