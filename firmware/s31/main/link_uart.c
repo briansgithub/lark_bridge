@@ -6,6 +6,7 @@
 #include <string.h>
 
 #include "audio_router.h"
+#include "bridge_call.h"
 #include "bridge_meta.h"
 #include "bridge_link.h"
 #include "bridge_tap.h"
@@ -39,6 +40,11 @@ static const char *TAG = "s31_link";
 static bridge_tx_sequences_t s_tx_sequences;
 static bridge_stream_decoder_t s_decoder;
 static bridge_sequence_tracker_t s_avrcp_sequences;
+static bridge_sequence_tracker_t s_call_sequences;
+/* The output advertised BRIDGE_CAP_CALL_CONTROL: send it call state and results. */
+static _Atomic bool s_output_call;
+static uint32_t s_call_sent_gen;
+static TickType_t s_call_sent_at;
 static pending_route_t s_pending_route;
 static bridge_route_fence_t s_route_fence;
 static uint32_t s_fence_route_generation;
@@ -212,6 +218,57 @@ static bridge_ack_status_t dispatch_avrcp(const bridge_packet_t *packet)
     return BRIDGE_ACK_NOT_READY;
 }
 
+/* Car call button from the output. Any outcome is final: the sequence is
+ * consumed, so a retransmit is ACKed again but never re-executed later. */
+static bridge_ack_status_t dispatch_call(const bridge_packet_t *packet)
+{
+    bridge_call_command_t command;
+    if (!bridge_call_command_decode(packet->payload, packet->payload_length, &command)) {
+        ++s_protocol_errors;
+        return BRIDGE_ACK_INVALID;
+    }
+    if (!bridge_sequence_tracker_would_accept(&s_call_sequences, packet->sequence)) {
+        return BRIDGE_ACK_OK;
+    }
+    (void)bridge_sequence_tracker_accept(&s_call_sequences, packet->sequence);
+    ESP_LOGI(TAG, "CALLFWD rx id=%u %s seq=%u", command.id, bridge_call_cmd_name(command.kind),
+             packet->sequence);
+    esp_err_t result = s31_bt_call_command(&command);
+    if (result == ESP_OK) return BRIDGE_ACK_OK;
+    if (result == ESP_ERR_INVALID_STATE) return BRIDGE_ACK_NOT_READY;
+    if (result == ESP_ERR_NOT_ALLOWED) return BRIDGE_ACK_UNSUPPORTED;
+    return BRIDGE_ACK_INVALID;
+}
+
+/* Best effort, never ACKed: the result once, the state on change and every 2 s. */
+static void send_call_updates(TickType_t now)
+{
+    if (!s_output_call || !s_output_hello_valid) {
+        return;
+    }
+    uint8_t payload[BRIDGE_CALL_STATE_PAYLOAD_SIZE];
+    bridge_call_result_t result;
+    if (s31_bt_call_take_result(&result)) {
+        size_t length = bridge_call_result_encode(&result, payload, sizeof(payload));
+        if (length != 0U) {
+            (void)send_next(BRIDGE_MESSAGE_CALL_RESULT, payload, (uint16_t)length, NULL);
+            ESP_LOGI(TAG, "CALLFWD result id=%u %s -> %s", result.id,
+                     bridge_call_cmd_name(result.kind), bridge_call_result_name(result.result));
+        }
+    }
+    bridge_call_state_t state;
+    uint32_t gen = s31_bt_call_state(&state);
+    if (gen == s_call_sent_gen && (now - s_call_sent_at) < pdMS_TO_TICKS(2000U)) {
+        return;
+    }
+    size_t length = bridge_call_state_encode(&state, payload, sizeof(payload));
+    if (length != 0U &&
+        send_next(BRIDGE_MESSAGE_CALL_STATE, payload, (uint16_t)length, NULL) == ESP_OK) {
+        s_call_sent_gen = gen;
+        s_call_sent_at = now;
+    }
+}
+
 static void handle_ack(const bridge_packet_t *packet)
 {
     if (packet->payload_length != BRIDGE_ACK_PAYLOAD_SIZE || !s_pending_route.active) {
@@ -282,6 +339,7 @@ static void handle_packet(const bridge_packet_t *packet)
             &packet->payload[BRIDGE_HELLO_SESSION_OFFSET]);
         s_output_hello_valid = (capabilities & required) == required;
         bool output_meta = (capabilities & BRIDGE_CAP_MEDIA_META) != 0U;
+        bool output_call = (capabilities & BRIDGE_CAP_CALL_CONTROL) != 0U;
         if (!s_output_hello_valid) {
             ESP_LOGE(TAG, "output HELLO lacks required capabilities: 0x%04x", capabilities);
             ++s_protocol_errors;
@@ -305,6 +363,8 @@ static void handle_packet(const bridge_packet_t *packet)
                 s_pending_route.active = false;
                 bridge_route_fence_reset(&s_route_fence);
                 bridge_sequence_tracker_init(&s_avrcp_sequences);
+                bridge_sequence_tracker_init(&s_call_sequences);
+                s_call_sent_gen = 0U; /* the new output boot gets the state at once */
                 s31_gateway_force_silence();
                 s31_gateway_set_output_link(false);
                 announce_hello();
@@ -312,10 +372,12 @@ static void handle_packet(const bridge_packet_t *packet)
                 if (output_meta) {
                     s31_bt_meta_resync();
                 }
-                ESP_LOGI(TAG, "accepted output session 0x%08lx, caps=0x%04x%s",
+                ESP_LOGI(TAG, "accepted output session 0x%08lx, caps=0x%04x%s%s",
                          (unsigned long)output_session, capabilities,
-                         output_meta ? " (media metadata)" : "");
+                         output_meta ? " (media metadata)" : "",
+                         output_call ? " (call control)" : "");
             }
+            s_output_call = output_call;
         }
         break;
     }
@@ -344,6 +406,9 @@ static void handle_packet(const bridge_packet_t *packet)
         send_ack(packet, status);
         break;
     }
+    case BRIDGE_MESSAGE_CALL_COMMAND:
+        send_ack(packet, dispatch_call(packet));
+        break;
     case BRIDGE_MESSAGE_FAULT:
         if (packet->payload_length == BRIDGE_FAULT_PAYLOAD_SIZE) {
             bridge_fault_code_t fault = (bridge_fault_code_t)bridge_get_u16_le(
@@ -371,7 +436,8 @@ static void announce_hello(void)
     uint8_t payload[BRIDGE_HELLO_PAYLOAD_SIZE];
     uint16_t capabilities = BRIDGE_CAP_USB_UAC | BRIDGE_CAP_HFP_HF |
                             BRIDGE_CAP_A2DP_SINK | BRIDGE_CAP_AVRCP_CONTROLLER |
-                            BRIDGE_CAP_I2S_TX | BRIDGE_CAP_FAIL_CLOSED;
+                            BRIDGE_CAP_I2S_TX | BRIDGE_CAP_FAIL_CLOSED |
+                            BRIDGE_CAP_CALL_CONTROL;
 #if CONFIG_LARKBRIDGE_S31_ADAPTIVE_PROFILES
     capabilities |= BRIDGE_CAP_PHONE_PRESENCE;
 #endif
@@ -591,6 +657,7 @@ static void link_task(void *argument)
                 (void)send_next(BRIDGE_MESSAGE_MEDIA_META, meta, (uint16_t)length, NULL);
             }
         }
+        send_call_updates(now);
 #if CONFIG_LARKBRIDGE_TEST_IMAGE
         run_link_test((uint32_t)(now * portTICK_PERIOD_MS));
 #endif
@@ -658,6 +725,7 @@ esp_err_t s31_link_uart_init(void)
 
     bridge_stream_decoder_init(&s_decoder);
     bridge_sequence_tracker_init(&s_avrcp_sequences);
+    bridge_sequence_tracker_init(&s_call_sequences);
     s_local_session = esp_random();
     s_output_session = 0U;
     s_output_session_valid = false;

@@ -5,6 +5,7 @@
 #include <string.h>
 
 #include "audio_router.h"
+#include "bridge_call.h"
 #include "bridge_link.h"
 #include "bridge_session.h"
 #include "bridge_tap.h"
@@ -311,6 +312,297 @@ bool s31_bt_avrcp_command_supported(uint8_t command)
     }
 }
 
+/* ---- Call control: car call buttons forwarded from the output board ----
+ * The phone's call indicators are mirrored into s_call_state (sent to the
+ * output as CALL_STATE), and one command at a time waits for the phone's
+ * AT response (sent back as CALL_RESULT). See bridge_call.h. */
+#define CALL_RESPONSE_TIMEOUT_MS 5000U
+static portMUX_TYPE s_call_mux = portMUX_INITIALIZER_UNLOCKED;
+static bridge_call_state_t s_call_state;
+static uint32_t s_call_state_gen = 1U;
+static bool s_call_pending;
+static bridge_call_result_t s_call_pending_cmd; /* id and kind of the command in flight */
+static uint32_t s_call_pending_ms;
+static bool s_call_result_ready;
+static bridge_call_result_t s_call_result;
+static atomic_uint s_call_commands;
+static atomic_uint s_call_failures;
+#if CONFIG_LARKBRIDGE_TEST_IMAGE
+static char s_dial_allow[BRIDGE_CALL_NUMBER_MAX + 1U]; /* RAM only; set by `call allow` */
+#endif
+
+static void call_finish_locked(uint8_t result, uint8_t cme)
+{
+    if (!s_call_pending) {
+        return;
+    }
+    s_call_pending = false;
+    s_call_result = s_call_pending_cmd;
+    s_call_result.result = result;
+    s_call_result.cme = cme;
+    s_call_result_ready = true;
+}
+
+static void call_log_state(const char *why)
+{
+    bridge_call_state_t copy;
+    portENTER_CRITICAL(&s_call_mux);
+    copy = s_call_state;
+    portEXIT_CRITICAL(&s_call_mux);
+    char masked[32];
+    bridge_call_mask(copy.number, masked, sizeof(masked));
+    ESP_LOGI(TAG, "CALLSTATE phone=%u call=%u setup=%u held=%u voice=%u number(%s) [%s]",
+             copy.phone, copy.call, copy.callsetup, copy.held, copy.voice, masked, why);
+}
+
+static void call_state_phone_link(bool up)
+{
+    portENTER_CRITICAL(&s_call_mux);
+    bool changed = s_call_state.phone != (up ? 1U : 0U);
+    if (!up) {
+        changed = changed || s_call_state.call || s_call_state.callsetup || s_call_state.held ||
+                  s_call_state.voice;
+        memset(&s_call_state, 0, sizeof(s_call_state));
+        call_finish_locked(BRIDGE_CALL_RESULT_NO_PHONE, 0U);
+    }
+    s_call_state.phone = up ? 1U : 0U;
+    if (changed) {
+        ++s_call_state_gen;
+    }
+    portEXIT_CRITICAL(&s_call_mux);
+    if (changed) {
+        call_log_state(up ? "phone link up" : "phone link down");
+    }
+}
+
+/* field: 0 call, 1 callsetup, 2 held, 3 voice */
+static void call_state_set(int field, uint8_t value, const char *why)
+{
+    portENTER_CRITICAL(&s_call_mux);
+    uint8_t *slot = field == 0   ? &s_call_state.call
+                    : field == 1 ? &s_call_state.callsetup
+                    : field == 2 ? &s_call_state.held
+                                 : &s_call_state.voice;
+    bool changed = *slot != value;
+    *slot = value;
+    if (s_call_state.call == 0U && s_call_state.callsetup == 0U && s_call_state.number[0]) {
+        s_call_state.number[0] = '\0';
+        changed = true;
+    }
+    if (changed) {
+        ++s_call_state_gen;
+    }
+    portEXIT_CRITICAL(&s_call_mux);
+    if (changed) {
+        call_log_state(why);
+    }
+}
+
+static void call_state_number(const char *number)
+{
+    portENTER_CRITICAL(&s_call_mux);
+    const char *use = number != NULL && bridge_call_number_valid(number) ? number : "";
+    bool changed = strcmp(s_call_state.number, use) != 0;
+    if (changed) {
+        strncpy(s_call_state.number, use, BRIDGE_CALL_NUMBER_MAX);
+        s_call_state.number[BRIDGE_CALL_NUMBER_MAX] = '\0';
+        ++s_call_state_gen;
+    }
+    portEXIT_CRITICAL(&s_call_mux);
+    if (changed) {
+        call_log_state("caller id");
+    }
+}
+
+static void call_at_response(esp_hf_at_response_code_t code, esp_hf_cme_err_t cme)
+{
+    portENTER_CRITICAL(&s_call_mux);
+    bool had = s_call_pending;
+    uint8_t id = s_call_pending_cmd.id;
+    uint8_t kind = s_call_pending_cmd.kind;
+    call_finish_locked(code == ESP_HF_AT_RESPONSE_CODE_OK ? BRIDGE_CALL_RESULT_OK
+                                                          : BRIDGE_CALL_RESULT_ERROR,
+                       code == ESP_HF_AT_RESPONSE_CODE_CME ? (uint8_t)cme : 0U);
+    portEXIT_CRITICAL(&s_call_mux);
+    if (had) {
+        if (code != ESP_HF_AT_RESPONSE_CODE_OK) {
+            atomic_fetch_add(&s_call_failures, 1U);
+        }
+        ESP_LOGI(TAG, "PHONECMD id=%u %s -> phone %s (code=%d cme=%d)", id,
+                 bridge_call_cmd_name(kind), code == ESP_HF_AT_RESPONSE_CODE_OK ? "OK" : "ERROR",
+                 (int)code, (int)cme);
+    } else {
+        ESP_LOGI(TAG, "HFP AT response code=%d cme=%d (no call command waiting)", (int)code,
+                 (int)cme);
+    }
+}
+
+esp_err_t s31_bt_call_command(const bridge_call_command_t *command)
+{
+    if (command == NULL) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    char masked[32] = "";
+    if (command->kind == BRIDGE_CALL_CMD_DIAL) {
+        bridge_call_mask(command->arg, masked, sizeof(masked));
+    }
+    if (atomic_load_explicit(&s_hfp_service_state, memory_order_acquire) !=
+        ESP_HF_CLIENT_CONNECTION_STATE_SLC_CONNECTED) {
+        ESP_LOGW(TAG, "PHONECMD id=%u %s %s -> no phone hands-free link", command->id,
+                 bridge_call_cmd_name(command->kind), masked);
+        atomic_fetch_add(&s_call_failures, 1U);
+        return ESP_ERR_INVALID_STATE;
+    }
+#if CONFIG_LARKBRIDGE_TEST_IMAGE
+    if (command->kind == BRIDGE_CALL_CMD_DIAL &&
+        !bridge_call_dial_allowed(command->arg, s_dial_allow)) {
+        ESP_LOGW(TAG, "PHONECMD id=%u dial %s -> refused: not on the test dial allowlist",
+                 command->id, masked);
+        atomic_fetch_add(&s_call_failures, 1U);
+        return ESP_ERR_NOT_ALLOWED;
+    }
+#endif
+    esp_err_t result;
+    switch (command->kind) {
+    case BRIDGE_CALL_CMD_ANSWER:
+        result = esp_hf_client_answer_call();
+        break;
+    case BRIDGE_CALL_CMD_HANGUP:
+        result = esp_hf_client_reject_call();
+        break;
+    case BRIDGE_CALL_CMD_DIAL:
+        result = esp_hf_client_dial(command->arg);
+        break;
+    case BRIDGE_CALL_CMD_REDIAL:
+        result = esp_hf_client_dial(NULL);
+        break;
+    case BRIDGE_CALL_CMD_VOICE_ON:
+        result = esp_hf_client_start_voice_recognition();
+        break;
+    case BRIDGE_CALL_CMD_VOICE_OFF:
+        result = esp_hf_client_stop_voice_recognition();
+        break;
+    case BRIDGE_CALL_CMD_DTMF:
+        result = esp_hf_client_send_dtmf(command->arg[0]);
+        break;
+    default:
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (result == ESP_OK) {
+        atomic_fetch_add(&s_call_commands, 1U);
+        portENTER_CRITICAL(&s_call_mux);
+        if (s_call_pending) {
+            call_finish_locked(BRIDGE_CALL_RESULT_TIMEOUT, 0U); /* superseded */
+        }
+        s_call_pending = true;
+        s_call_pending_cmd.id = command->id;
+        s_call_pending_cmd.kind = command->kind;
+        s_call_pending_ms = now_ms();
+        portEXIT_CRITICAL(&s_call_mux);
+    } else {
+        atomic_fetch_add(&s_call_failures, 1U);
+    }
+    ESP_LOGI(TAG, "PHONECMD id=%u %s %s -> sent to phone: %s", command->id,
+             bridge_call_cmd_name(command->kind), masked, esp_err_to_name(result));
+    return result == ESP_OK ? ESP_OK : ESP_FAIL;
+}
+
+uint32_t s31_bt_call_state(bridge_call_state_t *state)
+{
+    portENTER_CRITICAL(&s_call_mux);
+    if (state != NULL) {
+        *state = s_call_state;
+    }
+    uint32_t gen = s_call_state_gen;
+    portEXIT_CRITICAL(&s_call_mux);
+    return gen;
+}
+
+bool s31_bt_call_take_result(bridge_call_result_t *result)
+{
+    bool timed_out = false;
+    portENTER_CRITICAL(&s_call_mux);
+    if (s_call_pending && now_ms() - s_call_pending_ms >= CALL_RESPONSE_TIMEOUT_MS) {
+        call_finish_locked(BRIDGE_CALL_RESULT_TIMEOUT, 0U);
+        timed_out = true;
+    }
+    bool ready = s_call_result_ready;
+    if (ready && result != NULL) {
+        *result = s_call_result;
+    }
+    s_call_result_ready = false;
+    portEXIT_CRITICAL(&s_call_mux);
+    if (timed_out) {
+        atomic_fetch_add(&s_call_failures, 1U);
+        ESP_LOGW(TAG, "PHONECMD: no AT response from the phone in %u ms",
+                 (unsigned)CALL_RESPONSE_TIMEOUT_MS);
+    }
+    return ready;
+}
+
+void s31_bt_call_counters(uint32_t *commands, uint32_t *failures)
+{
+    *commands = atomic_load(&s_call_commands);
+    *failures = atomic_load(&s_call_failures);
+}
+
+#if CONFIG_LARKBRIDGE_TEST_IMAGE
+/* call phone <answer|hangup|redial|dial N|voice 0|1|dtmf D>, call allow <number|none> */
+bool s31_bt_call_test(const char *target, const char *verb, const char *arg)
+{
+    static uint8_t next_id = 200U; /* test ids stay apart from the output's */
+    if (target == NULL || verb == NULL || verb[0] == '\0') {
+        return false;
+    }
+    if (strcmp(target, "allow") == 0) {
+        portENTER_CRITICAL(&s_call_mux);
+        bool clear = strcmp(verb, "none") == 0;
+        if (clear) {
+            s_dial_allow[0] = '\0';
+        } else if (bridge_call_number_valid(verb)) {
+            strncpy(s_dial_allow, verb, BRIDGE_CALL_NUMBER_MAX);
+            s_dial_allow[BRIDGE_CALL_NUMBER_MAX] = '\0';
+        }
+        bool ok = clear || bridge_call_number_valid(verb);
+        portEXIT_CRITICAL(&s_call_mux);
+        char masked[32];
+        bridge_call_mask(clear ? "" : verb, masked, sizeof(masked));
+        ESP_LOGW(TAG, "TEST: dial allowlist = 555-01xx + %s", ok ? masked : "(unchanged, bad number)");
+        return ok;
+    }
+    if (strcmp(target, "phone") != 0 || verb == NULL) {
+        return false;
+    }
+    bridge_call_command_t command = {.id = next_id++};
+    const char *a = arg != NULL ? arg : "";
+    if (strcmp(verb, "answer") == 0) {
+        command.kind = BRIDGE_CALL_CMD_ANSWER;
+    } else if (strcmp(verb, "hangup") == 0) {
+        command.kind = BRIDGE_CALL_CMD_HANGUP;
+    } else if (strcmp(verb, "redial") == 0) {
+        command.kind = BRIDGE_CALL_CMD_REDIAL;
+    } else if (strcmp(verb, "dial") == 0) {
+        command.kind = BRIDGE_CALL_CMD_DIAL;
+    } else if (strcmp(verb, "voice") == 0) {
+        command.kind = strcmp(a, "0") == 0 ? BRIDGE_CALL_CMD_VOICE_OFF : BRIDGE_CALL_CMD_VOICE_ON;
+        a = "";
+    } else if (strcmp(verb, "dtmf") == 0) {
+        command.kind = BRIDGE_CALL_CMD_DTMF;
+    } else {
+        return false;
+    }
+    if (command.kind == BRIDGE_CALL_CMD_DIAL || command.kind == BRIDGE_CALL_CMD_DTMF) {
+        strncpy(command.arg, a, BRIDGE_CALL_NUMBER_MAX);
+    }
+    uint8_t payload[BRIDGE_CALL_COMMAND_PAYLOAD_SIZE];
+    if (bridge_call_command_encode(&command, payload, sizeof(payload)) == 0U) {
+        ESP_LOGW(TAG, "TEST: call phone %s: invalid argument", verb);
+        return false;
+    }
+    return s31_bt_call_command(&command) == ESP_OK;
+}
+#endif
+
 static void update_call_route(void)
 {
     bool active = s_call_present || s_call_setup;
@@ -369,6 +661,9 @@ static void hfp_callback(esp_hf_client_cb_event_t event, esp_hf_client_cb_param_
             s_call_present = false;
             s_call_setup = false;
             update_call_route();
+            call_state_phone_link(false);
+        } else if (parameter->conn_stat.state == ESP_HF_CLIENT_CONNECTION_STATE_SLC_CONNECTED) {
+            call_state_phone_link(true);
         }
         break;
     case ESP_HF_CLIENT_AUDIO_STATE_EVT:
@@ -403,10 +698,32 @@ static void hfp_callback(esp_hf_client_cb_event_t event, esp_hf_client_cb_param_
     case ESP_HF_CLIENT_CIND_CALL_EVT:
         s_call_present = parameter->call.status == ESP_HF_CALL_STATUS_CALL_IN_PROGRESS;
         update_call_route();
+        call_state_set(0, s_call_present ? 1U : 0U, "call");
         break;
     case ESP_HF_CLIENT_CIND_CALL_SETUP_EVT:
         s_call_setup = parameter->call_setup.status != ESP_HF_CALL_SETUP_STATUS_IDLE;
         update_call_route();
+        call_state_set(1, parameter->call_setup.status <= 3 ? (uint8_t)parameter->call_setup.status
+                                                             : 0U,
+                       "callsetup");
+        break;
+    case ESP_HF_CLIENT_CIND_CALL_HELD_EVT:
+        call_state_set(2, parameter->call_held.status <= 2 ? (uint8_t)parameter->call_held.status
+                                                           : 0U,
+                       "callheld");
+        break;
+    case ESP_HF_CLIENT_CLIP_EVT:
+        call_state_number(parameter->clip.number);
+        break;
+    case ESP_HF_CLIENT_BVRA_EVT:
+        call_state_set(3, parameter->bvra.value == ESP_HF_VR_STATE_ENABLED ? 1U : 0U,
+                       "voice recognition");
+        break;
+    case ESP_HF_CLIENT_RING_IND_EVT:
+        ESP_LOGI(TAG, "CALLSTATE ring");
+        break;
+    case ESP_HF_CLIENT_AT_RESPONSE_EVT:
+        call_at_response(parameter->at_response.code, parameter->at_response.cme);
         break;
     case ESP_HF_CLIENT_PROF_STATE_EVT:
         atomic_store_explicit(&s_hfp_profile_ready,
