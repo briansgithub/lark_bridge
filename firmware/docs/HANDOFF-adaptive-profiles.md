@@ -33,7 +33,7 @@ mid-call.
 - Phone-retry bench test:
   - `_approve\larkbridge-test-phone-retry.cmd` is Codex's, pinned to f2da45d.
   - `_approve\larkbridge_test_phases_claude.py --phone-retry` is a copy pinned to e9e89c6. It finds the Pixel 9 Pro on adb by model and writes its report to `_approve\larkbridge-test-phone-retry-claude.result.txt`.
-- Release images for the car test (current): `lark_bridge-evidence\release-52867ac\`, with `SHA256SUMS.txt`. Older sets (superseded): `release-474cd42`, `release-709e804`, `release-dfb8781`.
+- Release images for the car test (current): `lark_bridge-evidence\release-e3f8d2a\`, with `SHA256SUMS.txt`. Older sets (superseded): `release-52867ac` (no 32UE heap guard), `release-474cd42`, `release-709e804`, `release-dfb8781`.
 
 ## Done and verified on the bench
 
@@ -97,10 +97,14 @@ with the red hang-up button (force-stop leaves a ghost in the channel).
 | Flaky mic in a call | Call always kept. 5 s flicker beeped 12 times in 2 min, **fixed in 51de6af** (2 beeps). 20 s: one beep, call moved at 15 s (correct). The 0.5 s case is a test artefact (forced mic is sampled once a second; the real Lark is judged over the whole window) |
 | `fault conn_exists` while connected | ignored, as designed (5e241cc) |
 | Host: presence fuzz (3000 x 4000 ticks) | pass; catches planted bugs |
-| Release images (`release-52867ac`, S31 with AEC overlays, 32UE without) | no test-fault strings; S31 `9bb635c2…`, 32UE `6130fa52…` |
+| Release images (`release-e3f8d2a`, S31 with AEC overlays, 32UE without) | no test-fault strings; S31 `5f64abd2…`, 32UE `024082ca…` |
 | 8 h random soak (`soak8h.log`, 417 random events: 79 car, 114 mic, 77 Discord calls, 46 phone BT, 101 idle; music via rig AVRCP) | No reboots, no panics, no leak (S31 heap min flat; 32UE min 26,664 B all night). Settle: headset avg 5.0 s (max 12), A2DP 1.5 s (max 4), released 7.0 s (max 57) vs targets 20/30/90 s. 8 beeps, 6 grace cancels, 3 call moves. All 10 unrequested HFP drops and all 4 strikes were phone-BT-off. **But: the bench stalled for the last 2 h 35 min (Findings 4 and 5).** |
 | Orphaned-ACL recycle (`orphan_probe.py`: phone BT off, inject `fault conn_exists` while an A2DP page is in flight) | old firmware: FAIL (no recycle); **fixed in 52867ac**: 3/3 PASS, recycle 5 s after the page |
 | 3 h regression soak on 52867ac (`soak3h_fix.log`, 144 events: 30 car, 39 mic, 35 calls, 14 phone BT, 26 idle), with stall detection | **PASS.** 0 stalls, 0 reboots, heap flat (32UE min 24,800 B). One recycle at +0:26: a real collision orphan (same signature as Finding 4), recycled 5 s after the page and A2DP back 14 s after the first 0x0b. All 4 unrequested HFP drops and the 1 strike were phone-BT-off. Settle max: headset 12 s, A2DP 17 s, released 30 s |
+| Release-image soak 1 (`soak6h_release.log`, release-52867ac, 7a re-paired, no mic events: car-only A2DP path) | stopped at 54 min: **32UE heap collapse** (Finding 6). Also one genuine orphan recycle on the release S31, recovered |
+| 32UE A2DP heap guard (`guard_probe.py`: music streaming, `fault heap_squeeze` to ~14 KB free) | **e374509**: 3/3 PASS: guard pauses at ~10 KB free, no `malloc failed`, car link stays up, resumes on release |
+| Release-image soak 2 (`soak6h_release2.log`, guard image from CI) | 63 steps / 1 h 15 min clean (heap min 33.7 KB; guard never needed); stopped to run the guard probe |
+| Release-image soak 3 (`soak6h_release3.log`, release-e3f8d2a) | running |
 
 New code: 5e241cc (recycle/0x0b stats, `fault conn_exists`), fa52233 (fuzz test), e1b04b7
 (`tools/car_report.py`), ab99e3b (`docs/car-checklist-adaptive.md`), 698cd23 (portable-core CI
@@ -137,15 +141,24 @@ minute), 52867ac (orphaned-ACL recycle now fires during A2DP pages).
      every few minutes while released, if that does not steal the car from other phones;
      (c) S31 pages the phone at a low rate while released. (b) or (c) changes "offer only
      what's connected" only for the pairing link, never the profiles.
+6. **32UE heap collapse while streaming (fixed, e374509).** Release soak, music to the rig car,
+   no soak event: free heap fell from ~51 KB to 2.5 KB, then 248 B; Bluedroid logged
+   `malloc failed size=4112` / `btc_media_aa_prep_sbc_2_send no buffer`. IDF's A2DP source
+   allocates a full 4112-byte buffer per media packet and holds up to 27 in its queue
+   (hardcoded) plus more in AVDTP/L2CAP while the car link is congested: about twice our free
+   heap. The case-A3 dip to 10.8 KB was the same mechanism. The data callback now feeds
+   nothing below 16 KB free (resume at 24 KB), so new buffers are freed instead of queued;
+   stats report `a2dp.heap_pause`, and `car_report.py` flags any 32UE `malloc failed`.
+   Audio pauses only while the heap is that low.
 
 ## Remaining work
 
-0. ~~Bench → 9 Pro~~ **Done 2026-12-04 23:35:** the 9 Pro NVS backup (sha256 2d64dcd7…) is back on the S31 (`peer_bound: true` after boot), and the 7a has forgotten LarkBridge (0 bonds). The S31 still runs the 52867ac test image; the 32UE runs its earlier test image.
+0. **Bench → 9 Pro (again):** restored once on 2026-12-04, then the S31 NVS was erased on 2026-12-05 to re-pair the 7a for the release-image soaks. At the end, write the 9 Pro backup (sha256 2d64dcd7…) back at 0x9000, check `peer_bound`, and make the 7a forget LarkBridge.
 1. **Optional with the 9 Pro:** rerun `_approve\larkbridge_test_phases_claude.py --phone-retry` (default phone = 9 Pro). The recycle now also fires on A2DP pages (52867ac).
 2. ~~Real Lark TX check~~ **PASS 2026-12-04:** TX on → mic live in 1.2 s, HFP up 4.8 s after switch-on; TX off → HFP dropped 11 s later, A2DP kept (`lark_bridge-evidence/phase0/txwatch.out`).
 3. **Real phone call** on the 9 Pro with the Lark TX turned off mid-call, as a final confirmation of the beep and the call move.
 4. **Car test (Brian):**
-   - Flash `release-52867ac`, run `car_capture.py`, and walk `docs/car-checklist-adaptive.md`; afterwards run `tools/car_report.py` on the capture.
+   - Flash `release-e3f8d2a`, run `car_capture.py`, and walk `docs/car-checklist-adaptive.md`; afterwards run `tools/car_report.py <s31 log> <output log>` on the capture (pass both: the 32UE heap checks need the second).
    - Then update `firmware/docs/HANDOFF.md`, the qualification matrix and the PR #4 description, and delete this file.
 
 Known design choices (see the plan's Phase 1 notes):
