@@ -137,6 +137,14 @@ minute), 52867ac (orphaned-ACL recycle now fires during A2DP pages).
    - In the car this is broken by a power cycle (the bridge boots with the ignition and
      the 32UE pages the car), or by a head unit that pages its last device. The rig never
      pages (it shows the 32UE as not paired), so the bench is the worst case.
+   - **Seen again, for about 2 h** (release soak 3, release-e3f8d2a, from about +2:23): from
+     then on the 7a no longer auto-connected LarkBridge, even across six phone Bluetooth off/on
+     toggles while the car was present, so the 32UE kept the car released and nothing paged.
+     Every window with phone and car both on was under the soak's 240 s stall threshold, so the
+     detector only fired at +4:22 (manual tap on LarkBridge fixed it at once). Bench-only in
+     practice: in the car, ignition power-cycles the bridge, the 32UE pages the car, the S31 then
+     pages the phone, and the phone accepts an inbound page whatever its auto-connect state. It
+     would bite a car that keeps USB powered and whose head unit never pages the 32UE.
    - Options: (a) accept it, since the car's power cycle covers it; (b) 32UE pages the car
      every few minutes while released, if that does not steal the car from other phones;
      (c) S31 pages the phone at a low rate while released. (b) or (c) changes "offer only
