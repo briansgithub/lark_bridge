@@ -104,7 +104,7 @@ with the red hang-up button (force-stop leaves a ghost in the channel).
 | Release-image soak 1 (`soak6h_release.log`, release-52867ac, 7a re-paired, no mic events: car-only A2DP path) | stopped at 54 min: **32UE heap collapse** (Finding 6). Also one genuine orphan recycle on the release S31, recovered |
 | 32UE A2DP heap guard (`guard_probe.py`: music streaming, `fault heap_squeeze` to ~14 KB free) | **e374509**: 3/3 PASS: guard pauses at ~10 KB free, no `malloc failed`, car link stays up, resumes on release |
 | Release-image soak 2 (`soak6h_release2.log`, guard image from CI) | 63 steps / 1 h 15 min clean (heap min 33.7 KB; guard never needed); stopped to run the guard probe |
-| Release-image soak 3 (`soak6h_release3.log`, release-e3f8d2a) | running |
+| Release-image soak 3 (`soak6h_release3.log`, release-e3f8d2a, 6 h, 311 events: 62 car, 53 Discord calls, 29 phone BT, 167 idle; no mic events) | `car_report` PASS: 0 reboots, 0 recycles, 0 strikes, no `malloc failed`, guard never paused, 32UE heap min 34,684 B. Settle: A2DP avg 3.4 s (max 6), released 4.8 s (max 52). **2 stalls (Finding 5)**, both fixed by one tap in phone Settings. The soak's stall check under-counted them; `soak2.py` now accumulates phone+car exposure and resets only on a connected profile |
 
 New code: 5e241cc (recycle/0x0b stats, `fault conn_exists`), fa52233 (fuzz test), e1b04b7
 (`tools/car_report.py`), ab99e3b (`docs/car-checklist-adaptive.md`), 698cd23 (portable-core CI
@@ -141,7 +141,7 @@ minute), 52867ac (orphaned-ACL recycle now fires during A2DP pages).
      then on the 7a no longer auto-connected LarkBridge, even across six phone Bluetooth off/on
      toggles while the car was present, so the 32UE kept the car released and nothing paged.
      Every window with phone and car both on was under the soak's 240 s stall threshold, so the
-     detector only fired at +4:22 (manual tap on LarkBridge fixed it at once). Bench-only in
+     detector only fired at +4:22 (manual tap on LarkBridge fixed it at once). It recurred at +5:35 (fired after 262 s). Bench-only in
      practice: in the car, ignition power-cycles the bridge, the 32UE pages the car, the S31 then
      pages the phone, and the phone accepts an inbound page whatever its auto-connect state. It
      would bite a car that keeps USB powered and whose head unit never pages the 32UE.
