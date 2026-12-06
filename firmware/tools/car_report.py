@@ -69,10 +69,13 @@ def fmt(t):
 
 
 def read_stats(path):
-    """Yield (stats dict, raw line) and collect panic lines and the attach time."""
+    """Return (stats dicts, panic lines, attach time, count of "malloc failed" lines)."""
     samples, panics, attach = [], [], None
+    alloc_fail = 0
     with open(path, "rb") as f:
         for raw in f:
+            if b"malloc failed" in raw:
+                alloc_fail += 1
             m = ATTACH_RE.match(raw)
             if m and attach is None:
                 attach = m.group(2).decode()
@@ -87,7 +90,7 @@ def read_stats(path):
                 samples.append(json.loads(raw[i:]))
             except ValueError:
                 continue  # a line cut by a reconnect
-    return samples, panics, attach
+    return samples, panics, attach, alloc_fail
 
 
 def timeline(stats):
@@ -190,8 +193,10 @@ def analyse_output(stats, rep):
             reboot(rep, s.t, "32UE", s.reset)
     if stats:
         heap = (stats[-1].get("heap") or {}).get("min")
-        rep.lines.append(f"32UE: {len(stats)} samples, heap min {heap}")
-        if heap is not None and heap < 16384:
+        pauses = (stats[-1].get("a2dp") or {}).get("heap_pause")
+        rep.lines.append(f"32UE: {len(stats)} samples, heap min {heap}, A2DP heap-guard pauses {pauses}")
+        # The A2DP heap guard (e374509) holds free heap near 12 KB on purpose.
+        if heap is not None and heap < 10240:
             rep.problem(0, f"32UE heap low ({heap} bytes)")
 
 
@@ -200,14 +205,16 @@ def main(argv):
         print(__doc__)
         return 2
     rep = Report()
-    stats, panics, attach = read_stats(argv[1])
+    stats, panics, attach, _ = read_stats(argv[1])
     rep.lines.append(f"S31 log {argv[1]} (first attach {attach or '?'}; times are since then)")
     analyse_s31(timeline(stats), rep)
     for line in panics:
         rep.problem(0, f"S31 panic/assert: {line}")
     if len(argv) > 2:
-        ostats, opanics, _ = read_stats(argv[2])
+        ostats, opanics, _, alloc_fail = read_stats(argv[2])
         analyse_output(ostats, rep)
+        if alloc_fail:
+            rep.problem(0, f"32UE Bluetooth allocations failed {alloc_fail} times (malloc failed)")
         for line in opanics:
             rep.problem(0, f"32UE panic/assert: {line}")
     print("\n".join(rep.lines))

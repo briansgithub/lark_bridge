@@ -39,7 +39,36 @@ def run(stats, extra=b""):
         return rc, out.getvalue()
 
 
+def run_with_output(stats, out_lines):
+    with tempfile.TemporaryDirectory() as tmp:
+        s31, ue = Path(tmp) / "car_s31.log", Path(tmp) / "car_output.log"
+        s31.write_bytes(b"".join(json.dumps(s, separators=(",", ":")).encode() + b"\n" for s in stats))
+        ue.write_bytes(b"\n".join(out_lines) + b"\n")
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            rc = car_report.main(["car_report.py", str(s31), str(ue)])
+        return rc, out.getvalue()
+
+
+def ue_stat(up_s, heap_min, pauses):
+    return json.dumps({"t": "stats", "role": "output", "up_ms": up_s * 1000, "reset": "poweron",
+                       "heap": {"free": 51000, "min": heap_min},
+                       "a2dp": {"heap_pause": pauses}}, separators=(",", ":")).encode()
+
+
 class CarReportTests(unittest.TestCase):
+    def test_output_heap_guard_is_a_note_but_alloc_failure_is_a_problem(self):
+        stats = [stat(t, hfp=0, a2dp=2) for t in range(1, 5)]
+        rc, out = run_with_output(stats, [ue_stat(1, 40000, 0), ue_stat(2, 12100, 1)])
+        self.assertEqual(rc, 0, out)
+        self.assertIn("heap-guard pauses 1", out)
+        rc, out = run_with_output(stats, [ue_stat(1, 40000, 0),
+                                          b"E (1907881) BT_OSI: malloc failed (caller=0x4013f675 size=4112)",
+                                          ue_stat(2, 248, 0)])
+        self.assertEqual(rc, 1)
+        self.assertIn("allocations failed 1 times", out)
+        self.assertIn("32UE heap low (248 bytes)", out)
+
     def test_clean_drive_passes(self):
         stats = [stat(t, wanted="none", hfp=0, a2dp=0, car=False) for t in range(1, 4)]
         stats += [stat(t, hfp=0, a2dp=0) for t in range(4, 8)]
