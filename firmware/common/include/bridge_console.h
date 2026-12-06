@@ -39,6 +39,10 @@ typedef enum {
     BRIDGE_CMD_AVRC_SDP,
     /* Output board HFP Audio Gateway (phone presence): hfp_ag [0|1] (reboots on change). */
     BRIDGE_CMD_HFP_AG,
+    /* Output board: call_fwd [0|1] forwards car call buttons to the phone (NVS). */
+    BRIDGE_CMD_CALL_FWD,
+    /* Test images: call car <verb> [arg] (output) / call phone|allow ... (S31). */
+    BRIDGE_CMD_CALL,
 } bridge_console_command_t;
 
 typedef enum {

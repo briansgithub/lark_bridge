@@ -17,6 +17,7 @@ add_library(bridge_common STATIC
     common/src/bridge_console.c
     common/src/bridge_tap.c
     common/src/bridge_meta.c
+    common/src/bridge_call.c
 )
 target_include_directories(bridge_common PUBLIC common/include)
 

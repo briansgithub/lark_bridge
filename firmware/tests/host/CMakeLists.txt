@@ -59,3 +59,14 @@ else()
     target_compile_options(bridge_meta_tests PRIVATE -Wall -Wextra -Wpedantic -Werror)
 endif()
 add_test(NAME bridge_meta_tests COMMAND bridge_meta_tests)
+
+add_executable(bridge_call_tests test_call.c)
+target_link_libraries(bridge_call_tests PRIVATE bridge_common)
+
+if(MSVC)
+    target_compile_options(bridge_call_tests PRIVATE /W4 /WX /experimental:c11atomics)
+else()
+    target_compile_options(bridge_call_tests PRIVATE -Wall -Wextra -Wpedantic -Werror)
+endif()
+
+add_test(NAME bridge_call_tests COMMAND bridge_call_tests)
