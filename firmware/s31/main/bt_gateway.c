@@ -329,6 +329,9 @@ static atomic_uint s_call_commands;
 static atomic_uint s_call_failures;
 #if CONFIG_LARKBRIDGE_TEST_IMAGE
 static char s_dial_allow[BRIDGE_CALL_NUMBER_MAX + 1U]; /* RAM only; set by `call allow` */
+/* Redial calls the phone's last number, which no allowlist can check: off until
+ * `call allow redial` (RAM only). */
+static bool s_redial_allow;
 #endif
 
 static void call_finish_locked(uint8_t result, uint8_t cme)
@@ -461,6 +464,11 @@ esp_err_t s31_bt_call_command(const bridge_call_command_t *command)
         atomic_fetch_add(&s_call_failures, 1U);
         return ESP_ERR_NOT_ALLOWED;
     }
+    if (command->kind == BRIDGE_CALL_CMD_REDIAL && !s_redial_allow) {
+        ESP_LOGW(TAG, "PHONECMD id=%u redial -> refused: `call allow redial` not set", command->id);
+        atomic_fetch_add(&s_call_failures, 1U);
+        return ESP_ERR_NOT_ALLOWED;
+    }
 #endif
     esp_err_t result;
     switch (command->kind) {
@@ -553,6 +561,12 @@ bool s31_bt_call_test(const char *target, const char *verb, const char *arg)
     static uint8_t next_id = 200U; /* test ids stay apart from the output's */
     if (target == NULL || verb == NULL || verb[0] == '\0') {
         return false;
+    }
+    if (strcmp(target, "allow") == 0 && strcmp(verb, "redial") == 0) {
+        bool on = arg == NULL || strcmp(arg, "0") != 0;
+        s_redial_allow = on;
+        ESP_LOGW(TAG, "TEST: redial %s", on ? "allowed" : "refused");
+        return true;
     }
     if (strcmp(target, "allow") == 0) {
         portENTER_CRITICAL(&s_call_mux);

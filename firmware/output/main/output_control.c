@@ -11,6 +11,7 @@
 #include "freertos/queue.h"
 #include "freertos/task.h"
 #include "output_avrcp_meta.h"
+#include "output_hfp_ag.h"
 #include "output_audio.h"
 #include "output_policy.h"
 
@@ -219,11 +220,18 @@ static void handle_ack(const bridge_packet_t *packet) {
         pending_packet_t *pending = &s_pending[index];
         if (pending->used && pending->packet.type == acked_type &&
             pending->packet.sequence == acked_sequence) {
-            if (status == BRIDGE_ACK_NOT_READY) {
+            if (status == BRIDGE_ACK_NOT_READY && acked_type != BRIDGE_MESSAGE_CALL_COMMAND) {
                 /* The receiver may have completed only the press half of an
                  * atomic TAP. Keep this exact sequence in flight so its retry
                  * can finish the release without issuing another press. */
                 pending->retry_at_ms = now_ms() + RETRY_INTERVAL_MS;
+                return;
+            }
+            if (acked_type == BRIDGE_MESSAGE_CALL_COMMAND) {
+                /* Every ACK is final for a call command: a phone that comes back
+                 * later must not act on a button pressed while it was away. */
+                pending->used = false;
+                output_hfp_ag_on_call_ack(pending->packet.payload[0], status);
                 return;
             }
             pending->used = false;
@@ -302,6 +310,7 @@ static void handle_hello(const bridge_packet_t *packet) {
         discard_outbound_session_work();
         output_audio_set_capture_active(false);
         output_avrcp_meta_clear("new S31 session");
+        output_hfp_ag_call_reset("new S31 session");
         ESP_LOGI(TAG, "accepted S31 session 0x%08lx, caps=0x%04x",
                  (unsigned long)remote_session, capabilities);
     }
@@ -375,6 +384,24 @@ static void handle_packet(const bridge_packet_t *packet, uint32_t current_ms) {
     case BRIDGE_MESSAGE_MEDIA_META:
         output_avrcp_meta_handle_packet(packet);
         break;
+    case BRIDGE_MESSAGE_CALL_RESULT: {
+        bridge_call_result_t result;
+        if (bridge_call_result_decode(packet->payload, packet->payload_length, &result)) {
+            output_hfp_ag_on_call_result(&result);
+        } else {
+            atomic_fetch_add_explicit(&s_protocol_errors, 1U, memory_order_relaxed);
+        }
+        break;
+    }
+    case BRIDGE_MESSAGE_CALL_STATE: {
+        bridge_call_state_t state;
+        if (bridge_call_state_decode(packet->payload, packet->payload_length, &state)) {
+            output_hfp_ag_on_call_state(&state);
+        } else {
+            atomic_fetch_add_explicit(&s_protocol_errors, 1U, memory_order_relaxed);
+        }
+        break;
+    }
     case BRIDGE_MESSAGE_STATUS:
     case BRIDGE_MESSAGE_FAULT:
         /* S31 diagnostics are consumed by the coordinator/operator, not this endpoint. */
@@ -396,8 +423,12 @@ static void retry_pending(uint32_t current_ms) {
             ESP_LOGE(TAG, "no ACK for type %u sequence %u", pending->packet.type,
                      pending->packet.sequence);
             pending->used = false;
-            (void)xQueueReset(s_tx_queue);
             atomic_fetch_add_explicit(&s_reliable_failures, 1U, memory_order_relaxed);
+            if (pending->packet.type == BRIDGE_MESSAGE_CALL_COMMAND) {
+                output_hfp_ag_on_call_ack(pending->packet.payload[0], OUTPUT_HFP_AG_ACK_LOST);
+                continue;
+            }
+            (void)xQueueReset(s_tx_queue);
             continue;
         }
         (void)send_wire_packet(&pending->packet);
@@ -409,7 +440,7 @@ static void retry_pending(uint32_t current_ms) {
 static void send_hello(void) {
     const uint16_t capabilities = (uint16_t)(BRIDGE_CAP_A2DP_SOURCE | BRIDGE_CAP_AVRCP_TARGET |
                                              BRIDGE_CAP_I2S_RX | BRIDGE_CAP_FAIL_CLOSED |
-                                             BRIDGE_CAP_MEDIA_META);
+                                             BRIDGE_CAP_MEDIA_META | BRIDGE_CAP_CALL_CONTROL);
     tx_request_t request = {
         .type = BRIDGE_MESSAGE_HELLO,
         .payload_length = BRIDGE_HELLO_PAYLOAD_SIZE,
@@ -541,6 +572,7 @@ static void control_task(void *context) {
     uint32_t next_hello = 0U;
     uint32_t next_heartbeat = 0U;
     uint32_t next_status = 0U;
+    uint32_t next_call_tick = 0U;
     (void)context;
 
     bridge_stream_decoder_init(&decoder);
@@ -593,9 +625,14 @@ static void control_task(void *context) {
             discard_outbound_session_work();
             output_audio_set_capture_active(false);
             output_avrcp_meta_clear("S31 link timeout");
+            output_hfp_ag_call_reset("S31 link timeout");
             (void)output_control_report_fault(BRIDGE_FAULT_HEARTBEAT_TIMEOUT);
         }
 
+        if ((int32_t)(current_ms - next_call_tick) >= 0) {
+            output_hfp_ag_call_tick(output_control_link_alive());
+            next_call_tick = current_ms + 100U;
+        }
         if ((int32_t)(current_ms - next_hello) >= 0) {
             send_hello();
             next_hello = current_ms + HELLO_INTERVAL_MS;
@@ -711,6 +748,25 @@ bool output_control_send_avrcp(uint8_t key_code, bridge_key_state_t key_state) {
     }
     request.payload[BRIDGE_AVRCP_KEY_CODE_OFFSET] = key_code;
     request.payload[BRIDGE_AVRCP_KEY_STATE_OFFSET] = (uint8_t)key_state;
+    return xQueueSend(s_tx_queue, &request, 0U) == pdTRUE;
+}
+
+bool output_control_send_call(const bridge_call_command_t *command) {
+    tx_request_t request = {
+        .type = BRIDGE_MESSAGE_CALL_COMMAND,
+        .payload_length = BRIDGE_CALL_COMMAND_PAYLOAD_SIZE,
+        .reliable = true,
+    };
+    if (command == NULL || s_tx_queue == NULL || !output_control_link_alive()) {
+        return false;
+    }
+    portENTER_CRITICAL(&s_policy_mux);
+    bool peer_supports_calls = (s_remote_capabilities & BRIDGE_CAP_CALL_CONTROL) != 0U;
+    portEXIT_CRITICAL(&s_policy_mux);
+    if (!peer_supports_calls ||
+        bridge_call_command_encode(command, request.payload, sizeof(request.payload)) == 0U) {
+        return false;
+    }
     return xQueueSend(s_tx_queue, &request, 0U) == pdTRUE;
 }
 

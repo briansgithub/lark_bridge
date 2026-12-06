@@ -60,8 +60,27 @@ static void test_indicators_match_hfp(void)
     CHECK(i.clcc_incoming == 0);
 }
 
+static void test_phone_state_maps_to_car(void)
+{
+    bool in = true;
+    CHECK(fake_call_from_phone(false, 1, 0, &in) == FAKE_CALL_IDLE && !in);
+    CHECK(fake_call_from_phone(true, 0, 0, &in) == FAKE_CALL_IDLE && !in);
+    CHECK(fake_call_from_phone(true, 0, 1, &in) == FAKE_CALL_INCOMING && in);
+    CHECK(fake_call_from_phone(true, 0, 2, &in) == FAKE_CALL_DIALING && !in);
+    CHECK(fake_call_from_phone(true, 0, 3, &in) == FAKE_CALL_ALERTING);
+    CHECK(fake_call_from_phone(true, 1, 0, &in) == FAKE_CALL_ACTIVE);
+    /* A second call setting up while one is active keeps the car on the active call. */
+    CHECK(fake_call_from_phone(true, 1, 1, &in) == FAKE_CALL_ACTIVE && !in);
+    CHECK(fake_call_from_phone(true, 1, 3, NULL) == FAKE_CALL_ACTIVE);
+    CHECK(fake_call_from_phone(true, 0, 7, NULL) == FAKE_CALL_IDLE);
+    /* Every mapped state round-trips through the indicators. */
+    fake_call_ind_t i = fake_call_indicators(fake_call_from_phone(true, 0, 3, NULL), false);
+    CHECK(i.call == 0 && i.callsetup == 3);
+}
+
 int main(void)
 {
+    test_phone_state_maps_to_car();
     test_answer_only_connects_a_ringing_call();
     test_hangup_ends_every_state();
     test_dial_only_from_idle();

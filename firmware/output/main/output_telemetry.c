@@ -144,6 +144,12 @@ static void add_peer(bridge_json_t *json)
     bridge_json_u32(json, "avrc_sdp", output_bluetooth_avrc_sdp_mode());
     bridge_json_bool(json, "hfp_ag", output_hfp_ag_enabled());
     bridge_json_bool(json, "hfp_slc", output_hfp_ag_slc_up());
+    output_hfp_ag_call_stats_t call;
+    output_hfp_ag_get_call_stats(&call);
+    bridge_json_bool(json, "call_fwd", call.fwd);
+    bridge_json_str(json, "car_call", call.car_state);
+    bridge_json_u32(json, "fwd_tx", call.sent);
+    bridge_json_u32(json, "fwd_fail", call.failed);
     bridge_json_bool(json, "peer_saved", result == ESP_OK && found);
     if (result == ESP_OK && found) {
         char address[18];
@@ -700,6 +706,37 @@ static void handle_line(const char *line)
         }
         break;
     }
+    case BRIDGE_CMD_CALL_FWD: {
+        uint32_t on = output_hfp_ag_call_fwd() ? 1U : 0U;
+        if (request.argc == 1U && !bridge_console_parse_u32(request.argv[0], 0U, 1U, &on)) {
+            respond_error("call_fwd", "bad_args");
+            break;
+        }
+        if (request.argc == 1U && output_hfp_ag_set_call_fwd(on != 0U) != ESP_OK) {
+            respond_error("call_fwd", "nvs");
+            break;
+        }
+        bridge_json_begin(&json, s_console_record, RECORD_BYTES, "resp");
+        add_identity(&json);
+        bridge_json_str(&json, "cmd", "call_fwd");
+        bridge_json_bool(&json, "ok", true);
+        bridge_json_u32(&json, "on", on);
+        emit(s_console_record, &json);
+        break;
+    }
+    case BRIDGE_CMD_CALL:
+        if (strcmp(request.argv[0], "car") != 0 || request.argc < 2U ||
+            !output_hfp_ag_call_test(request.argv[1], request.argc > 2U ? request.argv[2] : "")) {
+            respond_error("call", "bad_args_or_release_image");
+            break;
+        }
+        bridge_json_begin(&json, s_console_record, RECORD_BYTES, "resp");
+        add_identity(&json);
+        bridge_json_str(&json, "cmd", "call");
+        bridge_json_bool(&json, "ok", true);
+        bridge_json_str(&json, "kind", request.argv[1]);
+        emit(s_console_record, &json);
+        break;
     default:
         respond_error("?", "unknown_command");
         break;

@@ -1,5 +1,7 @@
 #include "output_fake_call.h"
 
+#include <stddef.h>
+
 fake_call_step_t fake_call_on_car(fake_call_state_t state, fake_call_car_cmd_t cmd)
 {
     fake_call_step_t step = {true, state};
@@ -55,6 +57,32 @@ fake_call_ind_t fake_call_indicators(fake_call_state_t state, bool incoming_orig
         break;
     }
     return ind;
+}
+
+fake_call_state_t fake_call_from_phone(bool phone_up, int call, int callsetup, bool *incoming)
+{
+    if (incoming != NULL) {
+        *incoming = false;
+    }
+    if (!phone_up) {
+        return FAKE_CALL_IDLE;
+    }
+    if (call == 1) {
+        return FAKE_CALL_ACTIVE;
+    }
+    switch (callsetup) {
+    case 1:
+        if (incoming != NULL) {
+            *incoming = true;
+        }
+        return FAKE_CALL_INCOMING;
+    case 2:
+        return FAKE_CALL_DIALING;
+    case 3:
+        return FAKE_CALL_ALERTING;
+    default:
+        return FAKE_CALL_IDLE;
+    }
 }
 
 const char *fake_call_state_name(fake_call_state_t state)

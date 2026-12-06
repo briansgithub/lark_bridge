@@ -42,4 +42,10 @@ fake_call_ind_t fake_call_indicators(fake_call_state_t state, bool incoming_orig
 
 const char *fake_call_state_name(fake_call_state_t state);
 
+/* Call forwarding: the car state that shows the phone's indicators. One call
+ * only: an active call wins over a second call being set up (call waiting and
+ * the brief callsetup a VoIP app shows while it re-registers stay hidden), and
+ * no phone link means no call. *incoming is set for a ringing call. */
+fake_call_state_t fake_call_from_phone(bool phone_up, int call, int callsetup, bool *incoming);
+
 #endif

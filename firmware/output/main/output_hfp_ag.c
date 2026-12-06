@@ -1,23 +1,54 @@
 #include "output_hfp_ag.h"
 
 #include <stdatomic.h>
+#include <stdio.h>
 #include <string.h>
 
 #include "esp_hf_ag_api.h"
-#include "freertos/FreeRTOS.h"
 #include "esp_log.h"
+#include "esp_timer.h"
+#include "freertos/FreeRTOS.h"
 #include "output_bluetooth.h"
+#include "output_control.h"
 #include "output_fake_call.h"
 #include "output_peer_store.h"
 #include "sdkconfig.h"
 
 static const char *TAG = "output_hfp_ag";
 
+/* No CALL_STATE for this long (the S31 sends one every 2 s): the car's call ends. */
+#define PHONE_STATE_STALE_MS 7000U
+/* ATD/BLDN wait this long for the phone's answer before the car gets ERROR. */
+#define DIAL_ANSWER_TIMEOUT_MS 4000U
+
 static bool s_enabled = true;
+static atomic_bool s_call_fwd;
 static atomic_bool s_slc_up;
 static atomic_bool s_initialized;
 static portMUX_TYPE s_peer_mux = portMUX_INITIALIZER_UNLOCKED;
 static esp_bd_addr_t s_slc_peer;
+
+/* The call the car is shown: a fake one (probe) or the phone's (forwarding). */
+static portMUX_TYPE s_car_mux = portMUX_INITIALIZER_UNLOCKED;
+static fake_call_state_t s_car = FAKE_CALL_IDLE;
+static bool s_car_incoming;
+static bool s_car_voice;
+static char s_car_number[BRIDGE_CALL_NUMBER_MAX + 1U];
+
+/* Forwarding bookkeeping, also under s_car_mux. */
+static bool s_phone_valid;
+static uint32_t s_phone_at_ms;
+static bool s_dial_pending;
+static uint8_t s_dial_id;
+static uint32_t s_dial_deadline_ms;
+static uint8_t s_next_id = 1U;
+static _Atomic uint32_t s_fwd_sent;
+static _Atomic uint32_t s_fwd_failed;
+
+static uint32_t now_ms(void)
+{
+    return (uint32_t)(esp_timer_get_time() / 1000);
+}
 
 void output_hfp_ag_load_setting(void)
 {
@@ -25,6 +56,9 @@ void output_hfp_ag_load_setting(void)
     if (output_peer_store_load_u8("hfp_ag", &value) == ESP_OK) {
         s_enabled = value != 0U;
     }
+    value = 0U;
+    (void)output_peer_store_load_u8("call_fwd", &value);
+    atomic_store(&s_call_fwd, value != 0U);
 }
 
 bool output_hfp_ag_enabled(void)
@@ -32,9 +66,25 @@ bool output_hfp_ag_enabled(void)
     return s_enabled;
 }
 
+bool output_hfp_ag_call_fwd(void)
+{
+    return atomic_load(&s_call_fwd);
+}
+
 bool output_hfp_ag_slc_up(void)
 {
     return atomic_load_explicit(&s_slc_up, memory_order_acquire);
+}
+
+static bool slc_peer(esp_bd_addr_t peer)
+{
+    if (!output_hfp_ag_slc_up()) {
+        return false;
+    }
+    portENTER_CRITICAL(&s_peer_mux);
+    memcpy(peer, s_slc_peer, sizeof(esp_bd_addr_t));
+    portEXIT_CRITICAL(&s_peer_mux);
+    return true;
 }
 
 static void respond_error(esp_bd_addr_t address)
@@ -45,6 +95,22 @@ static void respond_error(esp_bd_addr_t address)
 static void respond_ok(esp_bd_addr_t address)
 {
     (void)esp_hf_ag_cmee_send(address, ESP_HF_AT_RESPONSE_CODE_OK, ESP_HF_CME_AG_FAILURE);
+}
+
+/* Answer a dial the car is waiting on, if the car is still connected. */
+static void respond_dial(bool ok, const char *why)
+{
+    esp_bd_addr_t peer;
+    bool linked = slc_peer(peer);
+    if (linked) {
+        if (ok) {
+            respond_ok(peer);
+        } else {
+            respond_error(peer);
+        }
+    }
+    ESP_LOGI(TAG, "CALLFWD dial answered %s to the car (%s)%s", ok ? "OK" : "ERROR", why,
+             linked ? "" : ", car gone");
 }
 
 /* Every command the car sends is logged as "CARBTN hfp ..." so a drive log shows
@@ -65,14 +131,311 @@ static void log_dial(const esp_hf_cb_param_t *param)
              (unsigned)len, len >= 2U ? num + len - 2U : num);
 }
 
+static fake_call_state_t car_get(bool *incoming)
+{
+    portENTER_CRITICAL(&s_car_mux);
+    fake_call_state_t state = s_car;
+    if (incoming != NULL) {
+        *incoming = s_car_incoming;
+    }
+    portEXIT_CRITICAL(&s_car_mux);
+    return state;
+}
+
+/* Move the car's call to `next` and send the indicators a phone would. With no
+ * hands-free link the state is only stored: the car reads it with AT+CIND? when
+ * it connects. `number` may be NULL or empty. */
+static void car_set(fake_call_state_t next, bool incoming, const char *number, const char *cause)
+{
+    char digits[BRIDGE_CALL_NUMBER_MAX + 1U] = {0};
+    if (number != NULL) {
+        snprintf(digits, sizeof(digits), "%s", number);
+    }
+    portENTER_CRITICAL(&s_car_mux);
+    fake_call_state_t prev = s_car;
+    s_car = next;
+    s_car_incoming = incoming;
+    memcpy(s_car_number, digits, sizeof(s_car_number));
+    portEXIT_CRITICAL(&s_car_mux);
+    esp_bd_addr_t peer;
+    if (!slc_peer(peer)) {
+        ESP_LOGW(TAG, "CARCALL %s -> %s (%s): no car link, stored", fake_call_state_name(prev),
+                 fake_call_state_name(next), cause);
+        return;
+    }
+    fake_call_ind_t ind = fake_call_indicators(next, incoming);
+    esp_hf_call_status_t call = ind.call ? ESP_HF_CALL_STATUS_CALL_IN_PROGRESS
+                                         : ESP_HF_CALL_STATUS_NO_CALLS;
+    esp_hf_call_setup_status_t setup = (esp_hf_call_setup_status_t)ind.callsetup;
+    char *shown = digits[0] != '\0' ? digits : NULL;
+    esp_err_t error;
+    if (next == FAKE_CALL_IDLE) {
+        error = esp_hf_ag_end_call(peer, 0, 0, call, setup, NULL, ESP_HF_CALL_ADDR_TYPE_UNKNOWN);
+    } else if (next == FAKE_CALL_DIALING || next == FAKE_CALL_ALERTING) {
+        error = esp_hf_ag_out_call(peer, ind.num_active, 0, call, setup, shown,
+                                   ESP_HF_CALL_ADDR_TYPE_UNKNOWN);
+    } else {
+        error = esp_hf_ag_answer_call(peer, ind.num_active, 0, call, setup,
+                                      next == FAKE_CALL_INCOMING ? shown : NULL,
+                                      ESP_HF_CALL_ADDR_TYPE_UNKNOWN);
+    }
+    ESP_LOGW(TAG, "CARCALL %s -> %s (%s): %s", fake_call_state_name(prev),
+             fake_call_state_name(next), cause, esp_err_to_name(error));
+}
+
+/* The car's hands-free link dropped: forget the shown call, so the next
+ * connection starts clean (forwarding re-sends the phone's call on the next
+ * CALL_STATE; a stale probe call would be a phantom). */
+static void car_forget(void)
+{
+    portENTER_CRITICAL(&s_car_mux);
+    fake_call_state_t prev = s_car;
+    s_car = FAKE_CALL_IDLE;
+    s_car_voice = false;
+    portEXIT_CRITICAL(&s_car_mux);
+    if (prev != FAKE_CALL_IDLE) {
+        ESP_LOGW(TAG, "CARCALL %s -> idle (car link dropped)", fake_call_state_name(prev));
+    }
+}
+
+/* ---- Call forwarding */
+
+/* Queue one car command for the phone. False: not sent (no link, the S31 lacks
+ * call control, or a bad argument); the caller answers the car itself. */
+static bool forward(uint8_t kind, const char *arg, uint8_t *id_out)
+{
+    bridge_call_command_t command;
+    memset(&command, 0, sizeof(command));
+    portENTER_CRITICAL(&s_car_mux);
+    command.id = s_next_id;
+    s_next_id = s_next_id >= 199U ? 1U : (uint8_t)(s_next_id + 1U); /* 200+ are S31 test ids */
+    portEXIT_CRITICAL(&s_car_mux);
+    command.kind = kind;
+    if (arg != NULL) {
+        snprintf(command.arg, sizeof(command.arg), "%s", arg);
+    }
+    char masked[32];
+    bridge_call_mask(command.arg, masked, sizeof(masked));
+    bool sent = output_control_send_call(&command);
+    if (sent) {
+        atomic_fetch_add(&s_fwd_sent, 1U);
+    } else {
+        atomic_fetch_add(&s_fwd_failed, 1U);
+    }
+    ESP_LOGI(TAG, "CALLFWD tx id=%u %s%s%s -> %s", command.id, bridge_call_cmd_name(kind),
+             command.arg[0] != '\0' ? " " : "", command.arg[0] != '\0' ? masked : "",
+             sent ? "queued" : "NOT SENT (no S31 link or no call control)");
+    if (id_out != NULL) {
+        *id_out = command.id;
+    }
+    return sent;
+}
+
+/* ATD / BLDN: the car waits for OK or ERROR until the phone has answered. */
+static void forward_dial(uint8_t kind, const char *number)
+{
+    portENTER_CRITICAL(&s_car_mux);
+    bool busy = s_dial_pending;
+    portEXIT_CRITICAL(&s_car_mux);
+    if (busy) {
+        respond_dial(false, "a dial is already waiting");
+        return;
+    }
+    if (kind == BRIDGE_CALL_CMD_DIAL && !bridge_call_number_valid(number)) {
+        atomic_fetch_add(&s_fwd_failed, 1U);
+        respond_dial(false, "not a dial string");
+        return;
+    }
+    uint8_t id = 0U;
+    if (!forward(kind, number, &id)) {
+        respond_dial(false, "not sent");
+        return;
+    }
+    portENTER_CRITICAL(&s_car_mux);
+    s_dial_pending = true;
+    s_dial_id = id;
+    s_dial_deadline_ms = now_ms() + DIAL_ANSWER_TIMEOUT_MS;
+    portEXIT_CRITICAL(&s_car_mux);
+}
+
+/* Ends the waiting dial with `id`, if any. True when it was waiting. */
+static bool take_dial(uint8_t id)
+{
+    portENTER_CRITICAL(&s_car_mux);
+    bool match = s_dial_pending && s_dial_id == id;
+    if (match) {
+        s_dial_pending = false;
+    }
+    portEXIT_CRITICAL(&s_car_mux);
+    return match;
+}
+
+/* A car command with forwarding on. ATA, CHUP, BVRA and VTS were already
+ * answered OK by the stack; the phone's state then tells the car what happened. */
+typedef enum { CAR_ATA, CAR_CHUP, CAR_DIAL, CAR_BLDN, CAR_BVRA, CAR_VTS } car_cmd_t;
+
+static void forward_car_command(car_cmd_t cmd, const char *arg, int value)
+{
+    switch (cmd) {
+    case CAR_ATA:
+        (void)forward(BRIDGE_CALL_CMD_ANSWER, NULL, NULL);
+        break;
+    case CAR_CHUP:
+        (void)forward(BRIDGE_CALL_CMD_HANGUP, NULL, NULL);
+        break;
+    case CAR_DIAL:
+        forward_dial(BRIDGE_CALL_CMD_DIAL, arg);
+        break;
+    case CAR_BLDN:
+        forward_dial(BRIDGE_CALL_CMD_REDIAL, NULL);
+        break;
+    case CAR_BVRA:
+        (void)forward(value ? BRIDGE_CALL_CMD_VOICE_ON : BRIDGE_CALL_CMD_VOICE_OFF, NULL, NULL);
+        break;
+    case CAR_VTS: {
+        char tone[2] = {arg != NULL ? arg[0] : '\0', '\0'};
+        if (!bridge_call_dtmf_valid(tone)) {
+            ESP_LOGW(TAG, "CALLFWD VTS ignored: not a tone");
+            break;
+        }
+        (void)forward(BRIDGE_CALL_CMD_DTMF, tone, NULL);
+        break;
+    }
+    }
+}
+
+void output_hfp_ag_on_call_ack(uint8_t id, uint8_t status)
+{
+    if (status == BRIDGE_ACK_OK) {
+        ESP_LOGI(TAG, "CALLFWD ack id=%u ok (sent to the phone)", id);
+        return;
+    }
+    atomic_fetch_add(&s_fwd_failed, 1U);
+    const char *why = status == BRIDGE_ACK_NOT_READY     ? "no phone"
+                      : status == BRIDGE_ACK_UNSUPPORTED ? "refused"
+                      : status == OUTPUT_HFP_AG_ACK_LOST ? "no ACK"
+                                                         : "invalid";
+    ESP_LOGW(TAG, "CALLFWD ack id=%u FAILED: %s", id, why);
+    if (take_dial(id)) {
+        respond_dial(false, why);
+    }
+}
+
+void output_hfp_ag_on_call_result(const bridge_call_result_t *result)
+{
+    bool ok = result->result == BRIDGE_CALL_RESULT_OK;
+    if (!ok) {
+        atomic_fetch_add(&s_fwd_failed, 1U);
+    }
+    ESP_LOGI(TAG, "CALLFWD result id=%u %s -> %s cme=%u", result->id,
+             bridge_call_cmd_name(result->kind), bridge_call_result_name(result->result),
+             result->cme);
+    if (take_dial(result->id)) {
+        respond_dial(ok, bridge_call_result_name(result->result));
+    }
+}
+
+void output_hfp_ag_on_call_state(const bridge_call_state_t *state)
+{
+    bool incoming = false;
+    fake_call_state_t next =
+        fake_call_from_phone(state->phone != 0U, state->call, state->callsetup, &incoming);
+    portENTER_CRITICAL(&s_car_mux);
+    s_phone_valid = true;
+    s_phone_at_ms = now_ms();
+    fake_call_state_t shown = s_car;
+    bool shown_incoming = s_car_incoming;
+    bool voice_change = s_car_voice != (state->voice != 0U);
+    portEXIT_CRITICAL(&s_car_mux);
+    if (!output_hfp_ag_call_fwd()) {
+        return;
+    }
+    if (next != shown || (next == FAKE_CALL_INCOMING && !shown_incoming)) {
+        /* An outgoing call that skipped "dialing" still shows it first, as phones do. */
+        if (shown == FAKE_CALL_IDLE && next == FAKE_CALL_ALERTING) {
+            car_set(FAKE_CALL_DIALING, false, state->number, "phone");
+        }
+        car_set(next, incoming, state->number, "phone");
+    }
+    esp_bd_addr_t peer;
+    if (voice_change && slc_peer(peer)) {
+        esp_err_t error = esp_hf_ag_vra_control(
+            peer, state->voice ? ESP_HF_VR_STATE_ENABLED : ESP_HF_VR_STATE_DISABLED);
+        portENTER_CRITICAL(&s_car_mux);
+        s_car_voice = state->voice != 0U;
+        portEXIT_CRITICAL(&s_car_mux);
+        ESP_LOGI(TAG, "CARCALL voice %s (phone): %s", state->voice ? "on" : "off",
+                 esp_err_to_name(error));
+    }
+}
+
+void output_hfp_ag_call_reset(const char *why)
+{
+    portENTER_CRITICAL(&s_car_mux);
+    s_phone_valid = false;
+    bool dial = s_dial_pending;
+    s_dial_pending = false;
+    portEXIT_CRITICAL(&s_car_mux);
+    if (dial) {
+        respond_dial(false, why);
+    }
+    if (output_hfp_ag_call_fwd() && car_get(NULL) != FAKE_CALL_IDLE) {
+        car_set(FAKE_CALL_IDLE, false, NULL, why);
+    }
+}
+
+void output_hfp_ag_call_tick(bool link_alive)
+{
+    uint32_t now = now_ms();
+    portENTER_CRITICAL(&s_car_mux);
+    bool dial_late = s_dial_pending && (int32_t)(now - s_dial_deadline_ms) >= 0;
+    if (dial_late) {
+        s_dial_pending = false;
+    }
+    bool stale = !link_alive || !s_phone_valid ||
+                 (uint32_t)(now - s_phone_at_ms) > PHONE_STATE_STALE_MS;
+    if (!link_alive) {
+        s_phone_valid = false;
+    }
+    fake_call_state_t shown = s_car;
+    portEXIT_CRITICAL(&s_car_mux);
+    if (dial_late) {
+        atomic_fetch_add(&s_fwd_failed, 1U);
+        respond_dial(false, "no answer from the phone");
+    }
+    if (output_hfp_ag_call_fwd() && stale && shown != FAKE_CALL_IDLE) {
+        car_set(FAKE_CALL_IDLE, false, NULL, link_alive ? "phone state stale" : "S31 link down");
+    }
+}
+
+esp_err_t output_hfp_ag_set_call_fwd(bool on)
+{
+    esp_err_t error = output_peer_store_save_u8("call_fwd", on ? 1U : 0U);
+    if (error != ESP_OK) {
+        return error;
+    }
+    bool was = atomic_exchange(&s_call_fwd, on);
+    ESP_LOGI(TAG, "CALLFWD call forwarding %s", on ? "on" : "off");
+    if (was && !on && car_get(NULL) != FAKE_CALL_IDLE) {
+        car_set(FAKE_CALL_IDLE, false, NULL, "call_fwd off");
+    }
+    return ESP_OK;
+}
+
+void output_hfp_ag_get_call_stats(output_hfp_ag_call_stats_t *stats)
+{
+    stats->fwd = output_hfp_ag_call_fwd();
+    stats->car_state = fake_call_state_name(car_get(NULL));
+    stats->sent = atomic_load(&s_fwd_sent);
+    stats->failed = atomic_load(&s_fwd_failed);
+}
+
 #if CONFIG_LARKBRIDGE_TEST_IMAGE
 /* Car call-button probe: play a phone with one fake call (see output_fake_call.h).
  * Laptop commands: fault call_in | call_out | call_active | call_end |
- * call_sco_keep | call_sco_drop | call_sco_open | call_hold | call_unhold. */
+ * call_sco_keep | call_sco_drop | call_sco_open | call_hold | call_unhold.
+ * The probe's calls are refused while forwarding is on (the phone owns the state). */
 #define FAKE_CALL_NUMBER "5550100"
-static portMUX_TYPE s_fake_mux = portMUX_INITIALIZER_UNLOCKED;
-static fake_call_state_t s_fake = FAKE_CALL_IDLE;
-static bool s_fake_incoming;
 static atomic_bool s_sco_keep;
 static atomic_bool s_hold_car;
 
@@ -81,76 +444,14 @@ bool output_hfp_ag_probe_holds_car(void)
     return atomic_load(&s_hold_car);
 }
 
-/* The car's hands-free link dropped: a phone would forget the call too, and a
- * stale state would show the car a phantom call on the next connection. */
-static void fake_forget(void)
-{
-    portENTER_CRITICAL(&s_fake_mux);
-    fake_call_state_t prev = s_fake;
-    s_fake = FAKE_CALL_IDLE;
-    portEXIT_CRITICAL(&s_fake_mux);
-    if (prev != FAKE_CALL_IDLE) {
-        ESP_LOGW(TAG, "CARCALL %s -> idle (car link dropped)", fake_call_state_name(prev));
-    }
-}
-
-static bool slc_peer(esp_bd_addr_t peer)
-{
-    if (!output_hfp_ag_slc_up()) {
-        return false;
-    }
-    portENTER_CRITICAL(&s_peer_mux);
-    memcpy(peer, s_slc_peer, sizeof(esp_bd_addr_t));
-    portEXIT_CRITICAL(&s_peer_mux);
-    return true;
-}
-
-static fake_call_state_t fake_get(bool *incoming)
-{
-    portENTER_CRITICAL(&s_fake_mux);
-    fake_call_state_t state = s_fake;
-    if (incoming != NULL) {
-        *incoming = s_fake_incoming;
-    }
-    portEXIT_CRITICAL(&s_fake_mux);
-    return state;
-}
-
-/* Move the fake call to `next` and tell the car with the indicators a phone sends. */
-static void fake_set(esp_bd_addr_t peer, fake_call_state_t next, bool incoming, const char *cause)
-{
-    portENTER_CRITICAL(&s_fake_mux);
-    fake_call_state_t prev = s_fake;
-    s_fake = next;
-    s_fake_incoming = incoming;
-    portEXIT_CRITICAL(&s_fake_mux);
-    fake_call_ind_t ind = fake_call_indicators(next, incoming);
-    esp_hf_call_status_t call = ind.call ? ESP_HF_CALL_STATUS_CALL_IN_PROGRESS
-                                         : ESP_HF_CALL_STATUS_NO_CALLS;
-    esp_hf_call_setup_status_t setup = (esp_hf_call_setup_status_t)ind.callsetup;
-    char number[] = FAKE_CALL_NUMBER;
-    esp_err_t error;
-    if (next == FAKE_CALL_IDLE) {
-        error = esp_hf_ag_end_call(peer, 0, 0, call, setup, NULL, ESP_HF_CALL_ADDR_TYPE_UNKNOWN);
-    } else if (next == FAKE_CALL_DIALING || next == FAKE_CALL_ALERTING) {
-        error = esp_hf_ag_out_call(peer, ind.num_active, 0, call, setup, number,
-                                   ESP_HF_CALL_ADDR_TYPE_UNKNOWN);
-    } else {
-        error = esp_hf_ag_answer_call(peer, ind.num_active, 0, call, setup,
-                                      next == FAKE_CALL_INCOMING ? number : NULL,
-                                      ESP_HF_CALL_ADDR_TYPE_UNKNOWN);
-    }
-    ESP_LOGW(TAG, "CARCALL %s -> %s (%s): %s", fake_call_state_name(prev),
-             fake_call_state_name(next), cause, esp_err_to_name(error));
-}
-
-static bool fake_on_car(esp_bd_addr_t peer, fake_call_car_cmd_t cmd, const char *cause)
+static bool fake_on_car(fake_call_car_cmd_t cmd, const char *cause)
 {
     bool incoming = false;
-    fake_call_state_t state = fake_get(&incoming);
+    fake_call_state_t state = car_get(&incoming);
     fake_call_step_t step = fake_call_on_car(state, cmd);
     if (step.accept && step.next != state) {
-        fake_set(peer, step.next, cmd == FAKE_CALL_CAR_DIAL ? false : incoming, cause);
+        bool in = cmd == FAKE_CALL_CAR_DIAL ? false : incoming;
+        car_set(step.next, in, FAKE_CALL_NUMBER, cause);
     }
     return step.accept;
 }
@@ -167,6 +468,9 @@ bool output_hfp_ag_test_fault(const char *kind)
         ESP_LOGW(TAG, "CARCALL car %s without a phone", kind[5] == 'h' ? "kept" : "released as usual");
         return true;
     }
+    if (strncmp(kind, "call_", 5U) != 0) {
+        return false;
+    }
     esp_bd_addr_t peer;
     if (!slc_peer(peer)) {
         ESP_LOGW(TAG, "CARCALL %s: no hands-free link to the car", kind);
@@ -177,17 +481,21 @@ bool output_hfp_ag_test_fault(const char *kind)
         ESP_LOGW(TAG, "CARCALL SCO open requested: %s", esp_err_to_name(error));
         return error == ESP_OK;
     }
+    if (output_hfp_ag_call_fwd()) {
+        ESP_LOGW(TAG, "CARCALL %s refused: call_fwd is on", kind);
+        return false;
+    }
     bool incoming = false;
-    fake_call_state_t state = fake_get(&incoming);
+    fake_call_state_t state = car_get(&incoming);
     if (strcmp(kind, "call_in") == 0 && state == FAKE_CALL_IDLE) {
-        fake_set(peer, FAKE_CALL_INCOMING, true, "laptop");
+        car_set(FAKE_CALL_INCOMING, true, FAKE_CALL_NUMBER, "laptop");
     } else if (strcmp(kind, "call_out") == 0 && state == FAKE_CALL_IDLE) {
-        fake_set(peer, FAKE_CALL_DIALING, false, "laptop");
-        fake_set(peer, FAKE_CALL_ALERTING, false, "laptop");
+        car_set(FAKE_CALL_DIALING, false, FAKE_CALL_NUMBER, "laptop");
+        car_set(FAKE_CALL_ALERTING, false, FAKE_CALL_NUMBER, "laptop");
     } else if (strcmp(kind, "call_active") == 0 && state != FAKE_CALL_ACTIVE) {
-        fake_set(peer, FAKE_CALL_ACTIVE, incoming, "laptop");
+        car_set(FAKE_CALL_ACTIVE, incoming, FAKE_CALL_NUMBER, "laptop");
     } else if (strcmp(kind, "call_end") == 0) {
-        fake_set(peer, FAKE_CALL_IDLE, incoming, "laptop");
+        car_set(FAKE_CALL_IDLE, incoming, NULL, "laptop");
     } else {
         ESP_LOGW(TAG, "CARCALL %s refused in state %s", kind, fake_call_state_name(state));
         return false;
@@ -207,14 +515,104 @@ bool output_hfp_ag_probe_holds_car(void)
 }
 #endif
 
+/* ---- Car commands (from the HFP callback, or `call car ...` in test images). */
+
+static void on_car_dial(const char *number, bool redial, bool memory)
+{
+    if (output_hfp_ag_call_fwd()) {
+        if (memory) {
+            respond_dial(false, "memory dial not supported");
+            return;
+        }
+        forward_car_command(redial ? CAR_BLDN : CAR_DIAL, number, 0);
+        return;
+    }
+    esp_bd_addr_t peer;
+    bool linked = slc_peer(peer);
+#if CONFIG_LARKBRIDGE_TEST_IMAGE
+    if (fake_call_on_car(car_get(NULL), FAKE_CALL_CAR_DIAL).accept) {
+        if (linked) {
+            respond_ok(peer);
+        }
+        (void)fake_on_car(FAKE_CALL_CAR_DIAL, "car dial");
+        car_set(FAKE_CALL_ALERTING, false, FAKE_CALL_NUMBER, "car dial");
+        return;
+    }
+#endif
+    /* Calls are placed on the phone while forwarding is off. */
+    if (linked) {
+        respond_error(peer);
+    }
+}
+
+static void on_car_command(car_cmd_t cmd, const char *arg, int value)
+{
+    if (output_hfp_ag_call_fwd()) {
+        forward_car_command(cmd, arg, value);
+        return;
+    }
+#if CONFIG_LARKBRIDGE_TEST_IMAGE
+    esp_bd_addr_t peer;
+    switch (cmd) {
+    case CAR_ATA:
+        (void)fake_on_car(FAKE_CALL_CAR_ANSWER, "car ATA");
+        break;
+    case CAR_CHUP:
+        (void)fake_on_car(FAKE_CALL_CAR_HANGUP, "car CHUP");
+        break;
+    case CAR_BVRA:
+        /* Confirm like a phone would, so the car shows its voice screen. */
+        if (slc_peer(peer)) {
+            (void)esp_hf_ag_vra_control(peer, value ? ESP_HF_VR_STATE_ENABLED
+                                                    : ESP_HF_VR_STATE_DISABLED);
+        }
+        break;
+    default:
+        break;
+    }
+#else
+    (void)arg;
+    (void)value;
+#endif
+}
+
+#if CONFIG_LARKBRIDGE_TEST_IMAGE
+bool output_hfp_ag_call_test(const char *verb, const char *arg)
+{
+    const char *a = arg != NULL ? arg : "";
+    ESP_LOGW(TAG, "TEST: car command %s", verb);
+    if (strcmp(verb, "ata") == 0) {
+        on_car_command(CAR_ATA, NULL, 0);
+    } else if (strcmp(verb, "chup") == 0) {
+        on_car_command(CAR_CHUP, NULL, 0);
+    } else if (strcmp(verb, "dial") == 0 && a[0] != '\0') {
+        on_car_dial(a, false, false);
+    } else if (strcmp(verb, "bldn") == 0) {
+        on_car_dial(NULL, true, false);
+    } else if (strcmp(verb, "bvra") == 0) {
+        on_car_command(CAR_BVRA, NULL, strcmp(a, "0") != 0);
+    } else if (strcmp(verb, "vts") == 0 && a[0] != '\0') {
+        on_car_command(CAR_VTS, a, 0);
+    } else {
+        return false;
+    }
+    return true;
+}
+#else
+bool output_hfp_ag_call_test(const char *verb, const char *arg)
+{
+    (void)verb;
+    (void)arg;
+    return false;
+}
+#endif
+
 /* Runs in the Bluedroid BTC task. */
 static void hfp_ag_callback(esp_hf_cb_event_t event, esp_hf_cb_param_t *param)
 {
     switch (event) {
     case ESP_HF_CONNECTION_STATE_EVT: {
         esp_hf_connection_state_t state = param->conn_stat.state;
-        atomic_store_explicit(&s_slc_up, state == ESP_HF_CONNECTION_STATE_SLC_CONNECTED,
-                              memory_order_release);
         ESP_LOGI(TAG, "HFP AG link %02x:%02x:%02x:%02x:%02x:%02x state=%d peer_feat=0x%lx",
                  param->conn_stat.remote_bda[0], param->conn_stat.remote_bda[1],
                  param->conn_stat.remote_bda[2], param->conn_stat.remote_bda[3],
@@ -224,12 +622,14 @@ static void hfp_ag_callback(esp_hf_cb_event_t event, esp_hf_cb_param_t *param)
             portENTER_CRITICAL(&s_peer_mux);
             memcpy(s_slc_peer, param->conn_stat.remote_bda, sizeof(s_slc_peer));
             portEXIT_CRITICAL(&s_peer_mux);
+            atomic_store_explicit(&s_slc_up, true, memory_order_release);
             output_bluetooth_note_hfp_peer(param->conn_stat.remote_bda, true);
-        } else if (state == ESP_HF_CONNECTION_STATE_DISCONNECTED) {
-            output_bluetooth_note_hfp_peer(param->conn_stat.remote_bda, false);
-#if CONFIG_LARKBRIDGE_TEST_IMAGE
-            fake_forget();
-#endif
+        } else {
+            atomic_store_explicit(&s_slc_up, false, memory_order_release);
+            if (state == ESP_HF_CONNECTION_STATE_DISCONNECTED) {
+                output_bluetooth_note_hfp_peer(param->conn_stat.remote_bda, false);
+                car_forget();
+            }
         }
         break;
     }
@@ -249,12 +649,8 @@ static void hfp_ag_callback(esp_hf_cb_event_t event, esp_hf_cb_param_t *param)
         break;
     }
     case ESP_HF_CIND_RESPONSE_EVT: {
-        /* Network present; full signal and battery; call state from the probe (none in release). */
-#if CONFIG_LARKBRIDGE_TEST_IMAGE
-        fake_call_ind_t ind = fake_call_indicators(fake_get(NULL), false);
-#else
-        fake_call_ind_t ind = fake_call_indicators(FAKE_CALL_IDLE, false);
-#endif
+        /* Network present; full signal and battery; the call the car is shown. */
+        fake_call_ind_t ind = fake_call_indicators(car_get(NULL), false);
         (void)esp_hf_ag_cind_response(param->cind_rep.remote_addr,
                                       ind.call ? ESP_HF_CALL_STATUS_CALL_IN_PROGRESS
                                                : ESP_HF_CALL_STATUS_NO_CALLS,
@@ -272,19 +668,19 @@ static void hfp_ag_callback(esp_hf_cb_event_t event, esp_hf_cb_param_t *param)
         break;
     case ESP_HF_CLCC_RESPONSE_EVT: {
         bool incoming = false;
-#if CONFIG_LARKBRIDGE_TEST_IMAGE
-        fake_call_ind_t ind = fake_call_indicators(fake_get(&incoming), incoming);
-#else
-        fake_call_ind_t ind = fake_call_indicators(FAKE_CALL_IDLE, incoming);
-#endif
+        fake_call_ind_t ind = fake_call_indicators(car_get(&incoming), incoming);
         ESP_LOGI(TAG, "CARBTN hfp CLCC? (calls listed: %d)", ind.clcc_status >= 0);
         if (ind.clcc_status >= 0) {
-            char number[] = "5550100";
+            char number[BRIDGE_CALL_NUMBER_MAX + 1U];
+            portENTER_CRITICAL(&s_car_mux);
+            memcpy(number, s_car_number, sizeof(number));
+            portEXIT_CRITICAL(&s_car_mux);
             (void)esp_hf_ag_clcc_response(param->clcc_rep.remote_addr, 1,
                                           (esp_hf_current_call_direction_t)ind.clcc_incoming,
                                           (esp_hf_current_call_status_t)ind.clcc_status,
                                           ESP_HF_CURRENT_CALL_MODE_VOICE,
-                                          ESP_HF_CURRENT_CALL_MPTY_TYPE_SINGLE, number,
+                                          ESP_HF_CURRENT_CALL_MPTY_TYPE_SINGLE,
+                                          number[0] != '\0' ? number : NULL,
                                           ESP_HF_CALL_ADDR_TYPE_UNKNOWN);
         }
         /* index 0 ends the list with OK. */
@@ -309,38 +705,24 @@ static void hfp_ag_callback(esp_hf_cb_event_t event, esp_hf_cb_param_t *param)
      * (bta_ag_cmd.c), so no second result code is sent for them here. */
     case ESP_HF_DIAL_EVT:
         log_dial(param);
-#if CONFIG_LARKBRIDGE_TEST_IMAGE
-        if (fake_call_on_car(fake_get(NULL), FAKE_CALL_CAR_DIAL).accept) {
-            respond_ok(param->out_call.remote_addr);
-            (void)fake_on_car(param->out_call.remote_addr, FAKE_CALL_CAR_DIAL, "car dial");
-            fake_set(param->out_call.remote_addr, FAKE_CALL_ALERTING, false, "car dial");
-            break;
-        }
-#endif
-        /* Calls are placed on the phone for now. */
-        respond_error(param->out_call.remote_addr);
+        on_car_dial(param->out_call.num_or_loc, param->out_call.num_or_loc == NULL,
+                    param->out_call.type == ESP_HF_DIAL_MEM);
         break;
     case ESP_HF_ATA_RESPONSE_EVT:
         ESP_LOGI(TAG, "CARBTN hfp ATA (answer)");
-#if CONFIG_LARKBRIDGE_TEST_IMAGE
-        (void)fake_on_car(param->ata_rep.remote_addr, FAKE_CALL_CAR_ANSWER, "car ATA");
-#endif
+        on_car_command(CAR_ATA, NULL, 0);
         break;
     case ESP_HF_CHUP_RESPONSE_EVT:
         ESP_LOGI(TAG, "CARBTN hfp CHUP (hang up / reject)");
-#if CONFIG_LARKBRIDGE_TEST_IMAGE
-        (void)fake_on_car(param->chup_rep.remote_addr, FAKE_CALL_CAR_HANGUP, "car CHUP");
-#endif
+        on_car_command(CAR_CHUP, NULL, 0);
         break;
     case ESP_HF_BVRA_RESPONSE_EVT:
         ESP_LOGI(TAG, "CARBTN hfp BVRA=%d (voice recognition)", (int)param->vra_rep.value);
-#if CONFIG_LARKBRIDGE_TEST_IMAGE
-        /* Confirm like a phone would, so the car shows its voice screen. */
-        (void)esp_hf_ag_vra_control(param->vra_rep.remote_addr, param->vra_rep.value);
-#endif
+        on_car_command(CAR_BVRA, NULL, param->vra_rep.value != ESP_HF_VR_STATE_DISABLED);
         break;
     case ESP_HF_VTS_RESPONSE_EVT:
         ESP_LOGI(TAG, "CARBTN hfp VTS=%s (DTMF)", param->vts_rep.code ? param->vts_rep.code : "");
+        on_car_command(CAR_VTS, param->vts_rep.code, 0);
         break;
     case ESP_HF_UNAT_RESPONSE_EVT:
         ESP_LOGI(TAG, "CARBTN hfp AT %s", param->unat_rep.unat ? param->unat_rep.unat : "");
@@ -379,7 +761,8 @@ esp_err_t output_hfp_ag_init(void)
     }
     if (error == ESP_OK) {
         atomic_store_explicit(&s_initialized, true, memory_order_release);
-        ESP_LOGI(TAG, "HFP Audio Gateway on: cars see a phone service (no call relay yet)");
+        ESP_LOGI(TAG, "HFP Audio Gateway on: cars see a phone service (call_fwd %s)",
+                 output_hfp_ag_call_fwd() ? "on" : "off");
     } else {
         ESP_LOGW(TAG, "HFP Audio Gateway init failed: %s", esp_err_to_name(error));
     }
