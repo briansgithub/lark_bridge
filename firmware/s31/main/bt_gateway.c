@@ -434,6 +434,12 @@ static void call_at_response(esp_hf_at_response_code_t code, esp_hf_cme_err_t cm
         ESP_LOGI(TAG, "PHONECMD id=%u %s -> phone %s (code=%d cme=%d)", id,
                  bridge_call_cmd_name(kind), code == ESP_HF_AT_RESPONSE_CODE_OK ? "OK" : "ERROR",
                  (int)code, (int)cme);
+        /* A phone confirms AT+BVRA from the hands-free with OK only: no +BVRA:1
+         * follows (it sends +BVRA:0 when its assistant ends). */
+        if (code == ESP_HF_AT_RESPONSE_CODE_OK &&
+            (kind == BRIDGE_CALL_CMD_VOICE_ON || kind == BRIDGE_CALL_CMD_VOICE_OFF)) {
+            call_state_set(3, kind == BRIDGE_CALL_CMD_VOICE_ON ? 1U : 0U, "voice command OK");
+        }
     } else {
         ESP_LOGI(TAG, "HFP AT response code=%d cme=%d (no call command waiting)", (int)code,
                  (int)cme);
