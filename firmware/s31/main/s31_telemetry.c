@@ -36,7 +36,7 @@ static const char *TAG = "s31_telemetry";
 #define IMAGE_KIND BRIDGE_IMAGE_RELEASE
 #endif
 
-#define RECORD_BYTES 2048U /* stats reach ~1.6 KB with call control */
+#define RECORD_BYTES 2560U /* stats reach ~1.8 KB with call control and the call mic */
 
 #if CONFIG_LARKBRIDGE_TEST_IMAGE
 typedef struct {
@@ -215,6 +215,22 @@ static void build_stats(bridge_json_t *json, char *buffer, const char *type)
     bridge_json_u32(json, "changes", presence.changes);
     bridge_json_u32(json, "beeps", s31_audio_router_beeps_played());
     bridge_json_object_end(json);
+    s31_mic_stats_t mic;
+    s31_audio_router_get_mic_stats(&mic);
+    bridge_json_object_begin(json, "mic");
+    bridge_json_str(json, "src", mic.source == 1U ? "car" : "usb");
+    bridge_json_bool(json, "usb_on", mic.usb_on);
+    bridge_json_bool(json, "car", mic.car_active);
+    bridge_json_u32(json, "switches", mic.switches);
+    bridge_json_u32(json, "car_rx", mic.car_packets);
+    bridge_json_u32(json, "car_lost", mic.car_lost);
+    bridge_json_u32(json, "car_bad", mic.car_bad);
+    bridge_json_u32(json, "car_slip", mic.car_slips);
+    bridge_json_u32(json, "car_under", mic.car_underruns);
+    bridge_json_u32(json, "car_lvl", mic.car_level);
+    bridge_json_u32(json, "car_q", mic.car_queued);
+    bridge_json_u32(json, "up_lvl", mic.up_level);
+    bridge_json_object_end(json);
     bridge_call_state_t call;
     uint32_t call_cmds = 0U, call_fails = 0U;
     uint32_t call_gen = s31_bt_call_state(&call);
@@ -244,6 +260,11 @@ static void build_stats(bridge_json_t *json, char *buffer, const char *type)
     bridge_json_bool(json, "peer", link.peer_seen);
     bridge_json_bool(json, "hello", link.output_hello_valid);
     bridge_json_u32(json, "proto_err", link.protocol_errors);
+    bridge_json_u32(json, "ovf", link.uart_fifo_ovf);
+    bridge_json_u32(json, "buf_full", link.uart_buffer_full);
+    bridge_json_u32(json, "frame_err", link.uart_frame_err);
+    bridge_json_u32(json, "parity_err", link.uart_parity_err);
+    bridge_json_u32(json, "rx_peak", link.uart_rx_peak);
     bridge_json_u32(json, "rel_fail", link.reliable_failures);
     bridge_json_u32(json, "out_fifo", link.output_fifo_frames);
     bridge_json_u32(json, "out_fifo_min", link.output_fifo_min_frames);

@@ -14,7 +14,8 @@ and the car's mic is available on the same link.
 
 - **Car speakers:** during a forwarded call, the far end always plays through the car's SCO link,
   whatever the mic.
-- **Mic source:** the Lark mic when it is live; otherwise the car's mic, from the same SCO link.
+- **Mic source, in order:** the Lark; any other USB mic plugged into the S31; the car's mic, from
+  the same SCO link (decided 2026-12-07: the car mic is the fallback).
 - **Switching mid-call:** the Lark turning on or off mid-call switches the mic source with a short
   crossfade. Nothing reconnects; the phone keeps one call on the S31's hands-free link.
 - **Echo:** the car mic needs no echo canceller on our side, because the car does its own (it
@@ -93,14 +94,64 @@ phone <--SCO-- S31 <--UART CALL_AUDIO frames-- 32UE <------------- car SCO <-- c
 - **Memory:** the 32UE's static DRAM was full (an 8 KB static queue overflowed it), so the 4 KB
   queue is on the heap. Heap minimum seen during calls: about 17 KB.
 
+## Stages 3-5 design (2026-12-07)
+
+- **Link speed:** both boards at 921600 baud (`S31_LINK_UART_BAUD`, `LARKBRIDGE_OUTPUT_UART_BAUD`).
+  Both images must be flashed together: a board at the old speed sees only framing errors.
+- **Car mic on the link:** `BRIDGE_MESSAGE_CALL_AUDIO` (12), output to S31, unreliable. Payload:
+  the car rate in kHz, then 60 samples (7.5 ms at 8 kHz, 3.75 ms at 16 kHz). The 32UE queues the
+  car mic from the SCO data callback (64 ms at 16 kHz, on the heap) and the control task sends whole frames,
+  only while the S31's HELLO sets `BRIDGE_CAP_CALL_AUDIO` (1 << 13) and the link is alive.
+- **S31 jitter ring** (`common/bridge_carmic.c`, host-tested): 16 kHz (8 kHz is interpolated),
+  reads start at 40 ms queued, above 120 ms it slips back to 40 ms, an underrun gives silence until
+  40 ms is queued again, sequence gaps count as lost. A pause of 250 ms ends the stretch.
+- **Source choice** (in `s31_audio_router_fill_hfp_uplink`): the USB mic (after the AEC) while it
+  transmits and its AEC output flows; otherwise the car mic while car-mic packets arrive; otherwise
+  the old path (AEC output or silence). "Transmits" is the presence task's 1 s window of non-zero
+  samples, so a switch takes 1-2 s. Each switch fades out and in over 10 ms each (no click).
+- **Other USB mics:** the S31 now opens any USB mic with a 48 kHz 16-bit alternate (stereo, or
+  mono duplicated to stereo); the Lark replaces another mic when it arrives, and a mic plugged in
+  while one is in use waits and takes over when that one goes. Two mics at once need a USB hub on
+  the S31's port (hub support not tried).
+- **Telemetry:** S31 `stats` `mic` object: `src` (usb/car), `usb_on`, `car`, `switches`,
+  `car_rx`, `car_lost`, `car_bad`, `car_slip`, `car_under`, `car_lvl`, `car_q`, `up_lvl` (what the
+  phone gets). 32UE `peers` `bt`: `mic_tx`, `mic_drop`.
+- **Bench:** `phase0/carmic_fake.py` (no phone: rig tone as the car mic, S31 car-mic counters),
+  `p8_7a.py` and `nine_bench.py p8_car_mic` (real call: car mic, `fault mic_on` mid-call,
+  `fault mic_off`).
+
+## Stages 3-5 bench results (2026-12-07, S31 `s31_test_carmic4`, 32UE `output_test_carmic2`)
+
+- **Link at 921600:** the first soak lost 13 packets in 5 min. The UART counters showed no FIFO
+  overflow or framing errors, but the RX buffer peaked at 2029 of 2048 bytes: the link task was
+  starved. With an 8 KB RX buffer and link task priority 12: 10 min under car-mic traffic,
+  84,122 packets, 0 lost, 0 link errors (peak 2556 bytes).
+- **Car mic without a phone** (`carmic_fake.py`, the rig plays a 440 Hz tone as the car mic):
+  3/3 pass, 0 lost. The S31 measures level 5,400-5,900 against about 6,260 sent.
+- **Real calls** (`p8_7a.py`, Google Voice calls from the Pixel 7a, forwarded to the car):
+  3/3 pass. The phone's uplink follows car mic -> USB mic -> car mic. Its level equals the car
+  mic's (for example 5,667 against 5,686) while the car mic is in use and is near 0 while the
+  silent bench Lark is chosen. Each switch takes about 1.5 s; 0 lost; 0 link errors; the car's
+  SCO closes after the call.
+- **Jitter ring:** 5 underruns and 2 slips across two calls. Audible as short gaps at most;
+  tune after the car run (a larger start level, or a slower slip).
+- **32UE heap:** the minimum is now 11.5-12.8 KB, reached when A2DP connects (the A2DP heap
+  guard pauses briefly). Watch it in the car.
+- **Not tested on the bench:** echo with a live Lark and the car mic in one call (the bench
+  Lark's transmitter is off). Car run pass D5 covers it.
+
 ## Open points
 
 - **32UE as peripheral:** if a car takes the central role, the 32UE's SCO setup may fail as it
   does with the rig's dongle. Candidates: request the central role on the car link, or ask the
   stack for SCO-only (HV3) when eSCO fails. Reproduce on the rig with `hcitool sr <32UE> slave`
   (needs RSWITCH back on: `hciconfig hci1 lp rswitch,hold,sniff`).
-- **Rig car mic:** PipeWire's SCO output on the rig records its default source, which loops the
-  received far end back (`sco_rx_lvl` follows the downlink). Stage 4 must feed a known signal.
+- **Rig role after reconnects:** the rig sometimes ends up central after a reconnect (Bluedroid
+  logs `bta_av_link_role_ok role:1`), and the 32UE's SCO then fails. On the bench:
+  `sudo hcitool -i hci1 sr 88:F1:55:29:E5:42 slave`. A real car that takes central would hit the
+  same failure, so the point above needs a fix before shipping.
+- **Rig car mic:** PipeWire's SCO output loops the received far end back, so the bench feeds a
+  WAV tone (`rig_sco.play_tone`) as the car mic.
 
 - mSBC cars: the downlink and uplink rates follow the car's codec. The CR-V is CVSD only, so mSBC
   is tested on the rig only if the dongle offers it.

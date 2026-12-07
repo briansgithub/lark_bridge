@@ -17,7 +17,8 @@ enum {
     S31_LINK_UART_PORT = 1,
     S31_LINK_UART_TX_GPIO = 43,
     S31_LINK_UART_RX_GPIO = 44,
-    S31_LINK_UART_BAUD = 115200,
+    /* 921600 since the car-mic uplink (CALL_AUDIO, about 18 kB/s); must match the 32UE. */
+    S31_LINK_UART_BAUD = 921600,
 
     S31_LINK_HEARTBEAT_PERIOD_MS = 500,
     S31_LINK_TIMEOUT_MS = 1400,

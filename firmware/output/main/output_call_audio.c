@@ -4,6 +4,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "bridge_carmic.h"
 #include "bridge_sco.h"
 #include "esp_hf_ag_api.h"
 #include "esp_log.h"
@@ -17,6 +18,9 @@ static const char *TAG = "output_call_audio";
 /* Start sending with this much queued, and slip back to it above the max. */
 #define QUEUE_START_MS 30U
 #define QUEUE_MAX_MS 120U
+/* Car mic toward the S31, at the car's rate: 64 ms at 16 kHz (the control task drains it
+ * every 10 ms). On the heap too. */
+#define MIC_SAMPLES 1024U
 /* One I2S read (480 frames at 48 kHz) gives at most 160 samples at 16 kHz. */
 #define FEED_SAMPLES 160U
 
@@ -38,6 +42,13 @@ static meter_t s_tx_meter;
 static meter_t s_rx_meter;
 static uint32_t s_tx_bytes;
 static uint32_t s_rx_bytes;
+
+static int16_t *s_mic;
+static size_t s_mic_head;
+static size_t s_mic_count;
+static uint32_t s_mic_frames;
+static uint32_t s_mic_drops;
+static atomic_bool s_mic_wanted;
 
 /* Only the I2S reader task touches the converter. */
 static bridge_sco_down_t s_down;
@@ -69,6 +80,8 @@ static void queue_reset_locked(uint32_t rate)
     s_fill.slips = slips;
     s_tx_meter = (meter_t){0};
     s_rx_meter = (meter_t){0};
+    s_mic_head = 0U;
+    s_mic_count = 0U;
 }
 
 /* Stack task: the car's mic (PCM at the SCO rate; mSBC is decoded by the stack). */
@@ -88,6 +101,19 @@ static void sco_incoming(const uint8_t *buf, uint32_t len)
         portENTER_CRITICAL(&s_mux);
         meter_add(&s_rx_meter, samples, n, rate);
         s_rx_bytes += (uint32_t)(n * sizeof(int16_t));
+        if (s_mic != NULL && rate != 0U && s_queue_rate == rate &&
+            atomic_load_explicit(&s_mic_wanted, memory_order_relaxed)) {
+            if (s_mic_count + n > MIC_SAMPLES) {
+                size_t drop = s_mic_count + n - MIC_SAMPLES;
+                s_mic_head = (s_mic_head + drop) % MIC_SAMPLES;
+                s_mic_count -= drop;
+                s_mic_drops += (uint32_t)drop;
+            }
+            for (size_t i = 0U; i < n; i++) {
+                s_mic[(s_mic_head + s_mic_count) % MIC_SAMPLES] = samples[i];
+                s_mic_count++;
+            }
+        }
         portEXIT_CRITICAL(&s_mux);
         buf += n * sizeof(int16_t);
         len -= (uint32_t)(n * sizeof(int16_t));
@@ -126,7 +152,12 @@ esp_err_t output_call_audio_register(void)
 {
     if (s_queue == NULL) {
         s_queue = calloc(QUEUE_SAMPLES, sizeof(int16_t));
-        if (s_queue == NULL) {
+        s_mic = calloc(MIC_SAMPLES, sizeof(int16_t));
+        if (s_queue == NULL || s_mic == NULL) {
+            free(s_queue);
+            free(s_mic);
+            s_queue = NULL;
+            s_mic = NULL;
             ESP_LOGE(TAG, "no memory for the car call audio queue");
             return ESP_ERR_NO_MEM;
         }
@@ -200,6 +231,36 @@ void output_call_audio_feed(const int16_t *stereo, size_t frames)
     }
 }
 
+void output_call_audio_mic_wanted(bool wanted)
+{
+    if (atomic_exchange(&s_mic_wanted, wanted) && !wanted) {
+        portENTER_CRITICAL(&s_mux);
+        s_mic_head = 0U;
+        s_mic_count = 0U;
+        portEXIT_CRITICAL(&s_mux);
+    }
+}
+
+size_t output_call_audio_take_mic(uint8_t *out, size_t cap)
+{
+    int16_t pcm[BRIDGE_CARMIC_FRAME_SAMPLES];
+    uint32_t rate;
+    portENTER_CRITICAL(&s_mux);
+    rate = s_queue_rate;
+    if (s_mic == NULL || rate == 0U || s_mic_count < BRIDGE_CARMIC_FRAME_SAMPLES) {
+        portEXIT_CRITICAL(&s_mux);
+        return 0U;
+    }
+    for (size_t i = 0U; i < BRIDGE_CARMIC_FRAME_SAMPLES; i++) {
+        pcm[i] = s_mic[s_mic_head];
+        s_mic_head = (s_mic_head + 1U) % MIC_SAMPLES;
+    }
+    s_mic_count -= BRIDGE_CARMIC_FRAME_SAMPLES;
+    s_mic_frames++;
+    portEXIT_CRITICAL(&s_mux);
+    return bridge_carmic_encode(rate, pcm, BRIDGE_CARMIC_FRAME_SAMPLES, out, cap);
+}
+
 void output_call_audio_get_stats(output_call_audio_stats_t *stats)
 {
     portENTER_CRITICAL(&s_mux);
@@ -209,6 +270,8 @@ void output_call_audio_get_stats(output_call_audio_stats_t *stats)
     stats->rx_bytes = s_rx_bytes;
     stats->rx_level = s_rx_meter.level;
     stats->queued = (uint32_t)(s_count * sizeof(int16_t));
+    stats->mic_frames = s_mic_frames;
+    stats->mic_drops = s_mic_drops;
     portEXIT_CRITICAL(&s_mux);
     stats->rate = atomic_load_explicit(&s_rate, memory_order_acquire);
 }

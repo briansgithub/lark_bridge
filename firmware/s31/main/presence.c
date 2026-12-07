@@ -58,6 +58,10 @@ static void presence_task(void *context)
             in.mic_signal = s_test_mic != 0;
         }
 #endif
+        /* The call's mic: a USB mic as soon as a window shows it transmitting, the
+         * car's mic (forwarded calls) after one silent window. Faster than mic_live,
+         * which waits 10 s before it calls the mic gone. */
+        s31_audio_router_set_usb_mic_on(in.mic_signal);
         bool car_before;
         bool mic_before;
         bool calls_before;

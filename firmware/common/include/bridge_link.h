@@ -61,7 +61,9 @@ typedef enum {
     /* Output only, a state rather than a feature: car call buttons are forwarded to the
      * phone right now (`call_fwd 1`). Re-read from every HELLO (each 5 s), so the S31
      * keeps the phone's hands-free link while it is set. */
-    BRIDGE_CAP_CALL_FWD = 1U << 12
+    BRIDGE_CAP_CALL_FWD = 1U << 12,
+    /* S31 only: accepts BRIDGE_MESSAGE_CALL_AUDIO (the car's mic) for the phone's call. */
+    BRIDGE_CAP_CALL_AUDIO = 1U << 13
 } bridge_capability_t;
 
 typedef enum {

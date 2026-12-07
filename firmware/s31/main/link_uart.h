@@ -10,6 +10,11 @@ typedef struct {
     bool output_hello_valid;
     bool output_session_valid;
     uint32_t protocol_errors;
+    uint32_t uart_fifo_ovf;    /* RX hardware FIFO overflowed (interrupt too late) */
+    uint32_t uart_buffer_full; /* RX buffer full (link task too slow) */
+    uint32_t uart_frame_err;   /* framing errors: bit errors on the wire */
+    uint32_t uart_parity_err;
+    uint32_t uart_rx_peak;     /* most bytes seen waiting in the RX buffer */
     uint32_t reliable_failures;
     uint16_t output_fifo_frames;
     uint16_t output_fifo_min_frames;

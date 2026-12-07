@@ -28,10 +28,13 @@ typedef enum {
      * BRIDGE_CAP_CALL_CONTROL. CALL_COMMAND is reliable; the others are not. */
     BRIDGE_MESSAGE_CALL_COMMAND = 9,
     BRIDGE_MESSAGE_CALL_RESULT = 10,
-    BRIDGE_MESSAGE_CALL_STATE = 11
+    BRIDGE_MESSAGE_CALL_STATE = 11,
+    /* The car's mic in a forwarded call, output -> S31 (bridge_carmic.h). Sent only
+     * to an S31 whose HELLO advertises BRIDGE_CAP_CALL_AUDIO. Unreliable, never ACKed. */
+    BRIDGE_MESSAGE_CALL_AUDIO = 12
 } bridge_message_type_t;
 
-#define BRIDGE_MESSAGE_LAST BRIDGE_MESSAGE_CALL_STATE
+#define BRIDGE_MESSAGE_LAST BRIDGE_MESSAGE_CALL_AUDIO
 
 typedef struct {
     uint8_t version;

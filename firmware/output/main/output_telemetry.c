@@ -160,6 +160,8 @@ static void add_peer(bridge_json_t *json)
     bridge_json_u32(json, "sco_slip", sco.slips);
     bridge_json_u32(json, "sco_rx", sco.rx_bytes);
     bridge_json_u32(json, "sco_rx_lvl", sco.rx_level);
+    bridge_json_u32(json, "mic_tx", sco.mic_frames);
+    bridge_json_u32(json, "mic_drop", sco.mic_drops);
     bridge_json_bool(json, "peer_saved", result == ESP_OK && found);
     if (result == ESP_OK && found) {
         char address[18];
