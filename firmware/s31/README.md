@@ -1,7 +1,7 @@
 # ESP32-S31 gateway firmware
 
 This is the phone/LARK-facing half of LarkBridge. It targets the
-`ESP32-S31-FUNCTION-COREBOARD-1` using the exact ESP-IDF `v6.1-rc1` pin in
+`ESP32-S31-FUNCTION-COREBOARD-1` using the exact ESP-IDF `v6.1.1` pin in
 `../toolchain.lock.json`.
 
 Implemented paths:

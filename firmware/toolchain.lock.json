@@ -3,9 +3,9 @@
   "generated_at": "2026-08-25",
   "s31": {
     "target": "esp32s31",
-    "preview_target": true,
-    "esp_idf_tag": "v6.1-rc1",
-    "esp_idf_commit": "44f0c59f7c81a72a5868a52d5f6dfbbf88829704",
+    "preview_target": false,
+    "esp_idf_tag": "v6.1.1",
+    "esp_idf_commit": "051e4c4eb20346e043cdd47bc388fde75ff8af63",
     "components": {
       "espressif/usb_host_uac": "1.5.0",
       "espressif/esp-sr": "2.5.1"

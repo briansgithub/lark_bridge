@@ -24,14 +24,15 @@ class BuildFirmwareTests(unittest.TestCase):
         self.assertIn("set-target esp32", rendered)
         self.assertNotIn("--preview set-target esp32", rendered)
 
-    def test_s31_command_uses_preview_target(self) -> None:
+    def test_s31_command_uses_pinned_target(self) -> None:
         lock = build_firmware.load_lock()
         command = build_firmware.docker_command("s31", lock, pull=True)
         rendered = " ".join(command)
         self.assertIn("--pull always", rendered)
-        self.assertIn("espressif/idf:v6.1-rc1", command)
-        self.assertIn("44f0c59f7c81a72a5868a52d5f6dfbbf88829704", rendered)
-        self.assertIn("--preview set-target esp32s31", rendered)
+        self.assertIn("espressif/idf:v6.1.1", command)
+        self.assertIn("051e4c4eb20346e043cdd47bc388fde75ff8af63", rendered)
+        self.assertIn("set-target esp32s31", rendered)
+        self.assertNotIn("--preview", rendered)
 
     def test_image_kind_selects_overlay_and_version(self) -> None:
         lock = build_firmware.load_lock()

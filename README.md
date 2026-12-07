@@ -214,7 +214,7 @@ make help          # list targets
 make lint          # shellcheck, ruff, black --check, clang-format, dtc syntax
 make test-host     # Python, Pico, and ESP portable tests. No hardware required.
 make esp-output    # exact IDF v6.0.2 Docker build for ESP32-DevKitC-32UE
-make esp-s31       # exact IDF v6.1-rc1 preview build for ESP32-S31
+make esp-s31       # exact IDF v6.1.1 build for ESP32-S31
 make esp-build     # host tests plus both exact ESP-IDF builds
 make pio           # regenerate committed .pio.h headers from .pio sources
 make pico          # build firmware (PlatformIO)
