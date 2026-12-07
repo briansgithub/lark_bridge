@@ -334,6 +334,50 @@ Since the rig drops frames on every call cycle, it cannot tell whether the 32UE 
 line: the "lost HFP line" issue above is unproven either way until the rig has a clean
 receiver (a USB Bluetooth dongle) or it is checked in the car.
 
+## CR-V run (2026-12-07, `car-test/car_walk.py`)
+
+Pass A ran in full with fake calls (32UE b1b3f75, S31 a78a343). Pass B (real calls) was blocked:
+see 1 below. Ignition off/on was also tested.
+
+Logs: `lark_bridge-evidence/car-1207/run1/`. The `car_*_report.txt` file pairs each answer with
+the commands the car sent.
+
+1. **Pass B blocked: the S31 dropped the phone's hands-free link.** Adaptive profiles want only
+   A2DP while the Lark mic is off. The log shows `adaptive: wanted a2dp, dropping HFP`, and every
+   forwarded command then got `CALLFWD ... FAILED: no phone`.
+   - The bench always sends `fault mic_on`, so it never saw this.
+   - Call forwarding needs the phone's HFP link whenever it is on. Open: how adaptive profiles
+     should treat `call_fwd`.
+2. **The CR-V needs the call-audio (SCO) link held.**
+   - Whenever the 32UE dropped the car's SCO, the car showed "Handset Mode: the call has been
+     transferred to the phone". Its Phone button then offered "switch to Hands-Free mode?"; Yes
+     reopened SCO, and the 32UE dropped it again.
+   - With SCO kept (A11), the car showed a normal call and muted the music completely. It played
+     crackling, because no real audio is relayed on that link yet.
+   - So in this car, call audio has to use the car's SCO link, not the music link.
+3. **Music around calls.** When a call rings or dials, the car sends AVRCP pause, then play after
+   the SCO drop. With SCO up, music is muted.
+4. **Buttons.**
+
+   | Button | What the car sends |
+   |---|---|
+   | Pick-up, short | Nothing; the car opens its own phone menu |
+   | Pick-up, long | `BLDN` (redial) |
+   | Hang-up, no call | Nothing |
+   | Talk | Nothing to the phone (no `BVRA`); Honda voice says "no voice tags". So the talk button cannot start Assistant in this car. |
+   | During a call | `ATA` and `CHUP` as expected |
+   | Skip up / down | AVRCP 0x4b / 0x4c; work |
+   | Volume knob | Changes the car's own volume; sends nothing |
+
+5. **Car hands-free features.**
+   - Narrowband only: no codec negotiation (so CVSD, 8 kHz), and no 2-EDR/3-EDR eSCO.
+   - The car probes for phonebook and SMS over AT (`+CPBS=?`, `+CSCS=?`, `+CSMS=?`, `+CMGF=?`).
+     Unanswered, Contacts shows "phone not compatible". The car keeps its own call-history menu.
+   - The screen shows no signal or battery icons.
+6. **A ringing call never times out on the car** (A12: it rang until the fake call ended at 40 s).
+7. **Ignition off/on:** the car showed LarkBridge again about 15 s after power-on, and music resumed
+   by itself.
+
 ## Safety rules
 
 - Test images dial only an allowlist: 555-01xx, plus one number Brian approves. Any other
