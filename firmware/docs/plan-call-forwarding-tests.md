@@ -186,7 +186,9 @@ Open issue, 32UE Bluetooth stack (IDF v6.0.2 Bluedroid), not the forwarding logi
   (1 of 1,398 frames in the rig's btmon capture). The 32UE streams A2DP to the car on the
   same link the whole time; its free heap stayed above 15 KB. A suspect is RFCOMM
   `PORT_WriteData`, which appends new data to the last queued buffer. Next: a run with
-  RFCOMM/BTA AG traces on, then a report to ESP-IDF.
+  RFCOMM/BTA AG traces on, then a report to ESP-IDF. **Update 2026-12-07:** the rig's own
+  HCI UART drops frames on every call cycle (see "Rig: HCI UART corruption" below), so the
+  rig cannot settle this; re-check with a clean receiver before reporting to ESP-IDF.
 - On the rig, PipeWire then waits forever (no AT timeout) and ignores later calls until
   restarted; the soak counts that as `rig_stale`. A car with an AT timeout should recover on
   its own; to be checked in the car.
@@ -209,11 +211,72 @@ With Brian and the 9 Pro (has a SIM):
 **Overall pass:** every case finishes with phone, rig and both board logs in agreement within
 2 s, nothing stuck, no reboots, and no change to the heap guard.
 
+### 9 Pro results (2026-12-07 night, real cellular calls, `phase0/nine_bench.py`)
+
+Brian approved unattended calls to one number for the night (S31 `call allow only <n>`, set at
+run time; the number is not in the repo or logs). Firmware: S31 test image 79eaaa7, 32UE test
+image b4a20f3. 34 calls. Each call was answered after ~31 s (voicemail) and hung up a few
+seconds later. Incoming calls (case 15) and Discord (17) were not run: nobody to call in.
+
+| Case | Result |
+|------|--------|
+| Baseline, forwarding off (S31 dials and hangs up) x2 | Pass. Call audio both ways through the Lark (AEC on). |
+| A+B car dials, car hangs up | Pass. Car CHUP -> phone OK in ~280 ms; the phone reports the call ended ~1.7 s later (network release). |
+| C car cancels while alerting | Pass |
+| D car dials during an active call | **Failed, fixed in b4a20f3** (below); pass after |
+| E car ATA / CHUP with no call | Pass (the 9 Pro answers OK, nothing happens) |
+| F dial then hang-up 0.4 s after the dial is answered; double hang-up | Pass |
+| G redial: refused by default; allowed right after our own dial | Pass |
+| H car voice button on/off; S31 voice on/off x3 | Pass, but see the AT stall below |
+| UART link muted during a call (x2, once with a car hang-up in the outage) | Pass. The car shows idle within 1.5 s (so it cannot send into the outage), the call stays on the phone, the car shows it again when the link returns. |
+| Lark mic lost during a call | Pass. 13 s grace, the call moves to the handset, returns 60 s after the mic is back (`S31_PRESENCE_REARM_MS`). |
+| Car disconnects/reconnects during a call | Pass on the 2nd try (the 1st fell in a rig HCI error burst, below) |
+| S31 reboot during a call (x2) | Pass, but once the AT stall below |
+| 32UE reset during a call | Pass. The car shows the call again after it reconnects. |
+| Soak: car dials, car hangs up, 10 cycles | Pass 10/10 (every call placed and ended by the car; no reboots, no rig misses) |
+
+**Fixed (b4a20f3): second call.** When the car dialled during an active call, the 9 Pro held
+the first call and set up a second (call=1, callsetup=3, callheld=2). The 32UE kept the car on
+one active call and sent nothing, so the car's second call stayed "dialing" forever. The 32UE
+now mirrors the phone's callsetup and callheld while a call is active (+CIEV, CLCC, CIND). This
+AG offers no three-way calling, and PipeWire then refuses Hangup on both calls ("not supported
+on this Audio Gateway"), so a car dial during a call is now refused with ERROR.
+
+**Open: the 9 Pro sometimes never answers an AT command** (2 of ~60). Once AT+BVRA=0 right
+after a call, once the first command after the S31 reconnected mid-call. Bluedroid's HF client
+sends one AT command at a time, so every later command (the car's hang-ups too) waits behind
+it. After 30 s the stack drops the hands-free link; the call goes on on the handset and comes
+back when the link does. The first time, the stack's disconnect ran with SCO up and the
+phone not answering at the link level (reason 0x22), and the S31 **panicked in the BT
+controller** (`r_olm_sync_stop_link`, NULL load; closed library, IDF v6.1-rc1). Not reproduced
+in 3 tries. Whether the command left the S31 is unknown: the IDF HCI log ring also records SCO
+and wraps within seconds during a call. Next: the phone's btsnoop (needs adb on the 9 Pro).
+
+**Rig: HCI UART corruption.** The rig Pi 3's Bluetooth runs on its PL011 UART at 921600. For
+much of the night its kernel logged tens to hundreds of "Frame reassembly failed",
+"SCO/ACL packet for unknown connection handle" and "Received unexpected HCI Event" per second.
+Phone-free loop (`phase0/fake_loop.py`: 32UE `fault call_out` -> `call_active` -> `call_end`,
+forwarding off, the car must follow each step within 3 s):
+
+- Idle, right after `modprobe -r hci_uart; modprobe hci_uart`: 0 errors. From the first call
+  cycle on: hundreds per cycle in every cycle (0 of 80 cycles were error-free).
+- 8 of 40 cycles lost a line (twice, in two runs), mostly the closing `+CIEV`. Bad cycles had
+  ~100 errors/s, good ones ~70/s (overlapping ranges).
+- Twice the rig fell into a state with ~80 errors/s while idle, and the car then missed every
+  line (40 of 40 cycles) until `hci_uart` was reloaded; restarting PipeWire did not help.
+
+A frame lost there never reaches btmon, so it looks exactly like a line the 32UE never sent.
+Since the rig drops frames on every call cycle, it cannot tell whether the 32UE ever loses a
+line: the "lost HFP line" issue above is unproven either way until the rig has a clean
+receiver (a USB Bluetooth dongle) or it is checked in the car.
+
 ## Safety rules
 
 - Test images dial only an allowlist: 555-01xx, plus one number Brian approves. Any other
   number gets ERROR before it reaches the phone. Emergency numbers are never used.
-- Automation never dials from the 9 Pro unless Brian is there.
+- Automation dials from the 9 Pro only when Brian approves it for that session, and then only
+  the number he names (`call allow only`, so 555-01xx is refused too). Calls are capped in
+  number and length; a call that will not end raises an alarm to Brian.
 - Logs show the number's length and last two digits only.
 - Release images ship with `call_fwd` off until the car test passes.
 
