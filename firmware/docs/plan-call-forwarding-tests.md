@@ -151,7 +151,6 @@ It also times the car command against the phone state change.
 | 11 | PASS | Lark mic lost: the S31 drops the phone's HFP and the car's call ends. |
 | 12 | PASS | S31 reboot: the car's call ends at the link timeout; the phone stays in the call, and the car shows it again about 14 s later, once the phone's HFP is back. |
 | 13 | PASS | Car reconnects mid-call: AT+CIND? answered call=1, and the rig shows the call as active. |
-
 | 14 | PASS (bridge) | Soak 5, 2 h on 3ef8aae: 181 cycles of join, car hang-up or phone leave, car dial. Bridge desync 0, call end desync 0, join failures 0. Rig: 2 dials left "alerting" and 7 PipeWire restarts, each matching one HFP line the 32UE stack never sent (see the open issue below), and 1 rig controller reload. No reboots, recycles or strikes; S31 heap unchanged; 32UE heap minimum 24 KB to 15 KB (earlier runs reached 2.5 KB). |
 | 16 (7a) | PASS | Car dials the approved number (set with `call allow`, RAM only): phone OK, car answered in 1.1 s; no SIM, so the phone's call went dialing, alerting, ended within 0.34 s and the car showed each; nothing left on the phone or rig; allowlist cleared afterwards. A real call needs the 9 Pro. |
 
@@ -165,7 +164,6 @@ Three more fixes came from the soak runs (cases 2, 3, 9, 12 and 13 re-run and pa
 - **c4831a9:** indicators sent within 2 ms of each other (`+CIEV` bursts) made the rig's
   PipeWire drop its call handling until restarted (btmon). The 32UE now spaces call indicators
   at least 100 ms apart.
-
 - **3ef8aae:** in soak 4 (c4831a9), 5 of 24 car dials left the car showing "alerting"
   (`dial_bad`). The 32UE logged every change as sent, but btmon on the rig showed the final
   `+CIEV: 2,0` either never sent or sent 20 s late together with a delayed AT+CLCC reply. The
@@ -183,11 +181,12 @@ Open issue, 32UE Bluetooth stack (IDF v6.0.2 Bluedroid), not the forwarding logi
 
 - About once in 20 call cycles, one HFP line from the 32UE to the car never goes on air. In
   soak 5: 7 of 1,569 AT+CLCC got no answer and 2 `+CIEV: 2,0` never arrived in 181 cycles, each
-  logged by the 32UE app as sent (ESP_OK). Soak 4, on the firmware before 3ef8aae, had it too. Once the line went out corrupted: `\r\nO` then 3
-  stray bytes instead of `\r\nOK\r\n` (1 of 1,398 frames in the rig's btmon capture). The
-  32UE streams A2DP to the car on the same link the whole time; its free heap never fell below
-  24 KB. A suspect is RFCOMM `PORT_WriteData`, which appends new data to the last queued
-  buffer. Next: a run with RFCOMM/BTA AG traces on, then a report to ESP-IDF.
+  logged by the 32UE app as sent (ESP_OK). Soak 4, on the firmware before 3ef8aae, had it
+  too. Once the line went out corrupted: `\r\nO` then 3 stray bytes instead of `\r\nOK\r\n`
+  (1 of 1,398 frames in the rig's btmon capture). The 32UE streams A2DP to the car on the
+  same link the whole time; its free heap stayed above 15 KB. A suspect is RFCOMM
+  `PORT_WriteData`, which appends new data to the last queued buffer. Next: a run with
+  RFCOMM/BTA AG traces on, then a report to ESP-IDF.
 - On the rig, PipeWire then waits forever (no AT timeout) and ignores later calls until
   restarted; the soak counts that as `rig_stale`. A car with an AT timeout should recover on
   its own; to be checked in the car.
