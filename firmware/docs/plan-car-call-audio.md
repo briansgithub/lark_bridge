@@ -59,7 +59,48 @@ phone <--SCO-- S31 <--UART CALL_AUDIO frames-- 32UE <------------- car SCO <-- c
    - Bench: Lark on/off mid-call, crossfade with no clicks, echo checked.
    - Car run.
 
+## Stage 2 design (32UE, `output_call_audio.c`, `common/bridge_sco.c`)
+
+- **Stack API:** the legacy AG data callbacks (`esp_hf_ag_register_data_callback` +
+  `esp_hf_ag_outgoing_data_ready`) with the stack's internal codec, so mSBC cars work without our
+  own mSBC encoder. The newer `esp_hf_ag_audio_data_send` needs `BT_HFP_USE_EXTERNAL_CODEC`.
+- **Conversion:** the S31 repeats each phone sample 3 or 6 times on I2S, so averaging blocks of
+  48000/rate frames (both channels) gives the phone's samples back exactly when the phone and car
+  rates match, and a short low-pass from 16 kHz to 8 kHz.
+- **Pacing:** each 10 ms I2S read is converted, queued, and `outgoing_data_ready` lets the stack
+  pull whole packets. Sending starts at 30 ms queued so the stack's own SCO queue (up to about 20
+  packets) never runs dry between bursts. Above 120 ms (car clock slower) the oldest audio is
+  dropped back to 30 ms and counted (`sco_slip`).
+- **When SCO is held:** call forwarding on and the car shown a call. If the car's SCO is not up 1 s
+  into an active forwarded call, the 32UE opens it (3 tries). If the car closes SCO itself during
+  the call (a "use handset" button), it is left closed. SCO with no call is closed.
+- **Telemetry:** `status` `bt.car_sco` (rate, 0 = closed), `sco_tx`, `sco_tx_lvl`, `sco_q`,
+  `sco_slip`, `sco_rx`, `sco_rx_lvl` (car mic, measured only until stage 4).
+
+## Stage 2 bench results (2026-12-07, 32UE `output_test_callaudio1`)
+
+- **Phone-free** (`phase0/sco_fake.py`: probe fake call, S31 test tone on I2S, rig records its SCO
+  input): 3/3 pass. CVSD at 8 kHz, about 16 kB/s each way, level within about 1 dB of what the
+  32UE sent, no gaps, no slips; silence when the tone stops; SCO closes with the call.
+- **Real call** (`nine_bench.py p7_car_audio`, 9 Pro, Lark off): the car dials, the far end
+  answers, the rig hears the far end on SCO (RMS up to about 4800), no slips; the car's hang-up
+  ends the call and SCO closes. PASS (1 call).
+- **Role finding:** when the 32UE is the peripheral (slave) of the car link, its own eSCO setup to
+  the rig's Realtek dongle fails ("Invalid LMP Parameters", no SCO-only retry from the stack).
+  As central (master) it opens every time; the CR-V run had the 32UE as central (`role:0`) and
+  SCO opened every time. The rig now refuses role switch (`bt-pin.sh`, link policy without
+  RSWITCH) to match. A car that takes the central role could still hit this: open point below.
+- **Memory:** the 32UE's static DRAM was full (an 8 KB static queue overflowed it), so the 4 KB
+  queue is on the heap. Heap minimum seen during calls: about 17 KB.
+
 ## Open points
+
+- **32UE as peripheral:** if a car takes the central role, the 32UE's SCO setup may fail as it
+  does with the rig's dongle. Candidates: request the central role on the car link, or ask the
+  stack for SCO-only (HV3) when eSCO fails. Reproduce on the rig with `hcitool sr <32UE> slave`
+  (needs RSWITCH back on: `hciconfig hci1 lp rswitch,hold,sniff`).
+- **Rig car mic:** PipeWire's SCO output on the rig records its default source, which loops the
+  received far end back (`sco_rx_lvl` follows the downlink). Stage 4 must feed a known signal.
 
 - mSBC cars: the downlink and uplink rates follow the car's codec. The CR-V is CVSD only, so mSBC
   is tested on the rig only if the dongle offers it.

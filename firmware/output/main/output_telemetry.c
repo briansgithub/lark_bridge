@@ -16,6 +16,7 @@
 #include "esp_mac.h"
 #include "esp_system.h"
 #include "esp_timer.h"
+#include "output_call_audio.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
@@ -150,6 +151,15 @@ static void add_peer(bridge_json_t *json)
     bridge_json_str(json, "car_call", call.car_state);
     bridge_json_u32(json, "fwd_tx", call.sent);
     bridge_json_u32(json, "fwd_fail", call.failed);
+    output_call_audio_stats_t sco;
+    output_call_audio_get_stats(&sco);
+    bridge_json_u32(json, "car_sco", sco.rate);
+    bridge_json_u32(json, "sco_tx", sco.tx_bytes);
+    bridge_json_u32(json, "sco_tx_lvl", sco.tx_level);
+    bridge_json_u32(json, "sco_q", sco.queued);
+    bridge_json_u32(json, "sco_slip", sco.slips);
+    bridge_json_u32(json, "sco_rx", sco.rx_bytes);
+    bridge_json_u32(json, "sco_rx_lvl", sco.rx_level);
     bridge_json_bool(json, "peer_saved", result == ESP_OK && found);
     if (result == ESP_OK && found) {
         char address[18];

@@ -11,6 +11,7 @@
 #include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "output_bluetooth.h"
+#include "output_call_audio.h"
 #include "output_control.h"
 #include "output_fake_call.h"
 #include "output_peer_store.h"
@@ -24,6 +25,9 @@ static const char *TAG = "output_hfp_ag";
 #define DIAL_ANSWER_TIMEOUT_MS 4000U
 /* Least time between two call-state changes shown to the car. */
 #define CAR_INDICATOR_GAP_MS 100U
+/* A forwarded call whose car SCO is not up: ask the car again this often, this many times. */
+#define CAR_SCO_RETRY_MS 3000U
+#define CAR_SCO_TRIES 3U
 
 static bool s_enabled = true;
 static atomic_bool s_call_fwd;
@@ -56,6 +60,14 @@ static uint32_t s_dial_deadline_ms;
 static uint8_t s_next_id = 1U;
 static _Atomic uint32_t s_fwd_sent;
 static _Atomic uint32_t s_fwd_failed;
+
+/* The car's call audio link (SCO). Held open during a forwarded call: the CR-V
+ * shows "Handset Mode" without it (docs/plan-car-call-audio.md). */
+static atomic_bool s_sco_up;
+static uint32_t s_sco_try_ms;  /* control task only */
+static uint32_t s_sco_tries;   /* control task only */
+static uint32_t s_sco_drop_ms; /* control task only */
+static bool s_sco_seen;        /* control task only: SCO was up during this call */
 
 static uint32_t now_ms(void)
 {
@@ -152,6 +164,26 @@ static fake_call_state_t car_get(bool *incoming)
     }
     portEXIT_CRITICAL(&s_car_mux);
     return state;
+}
+
+/* Forwarding shows the car a call: its SCO carries the call audio. */
+static bool car_wants_sco(void)
+{
+    return output_hfp_ag_call_fwd() && car_get(NULL) != FAKE_CALL_IDLE;
+}
+
+#if CONFIG_LARKBRIDGE_TEST_IMAGE
+static atomic_bool s_sco_keep;
+#endif
+
+static bool sco_keep(void)
+{
+#if CONFIG_LARKBRIDGE_TEST_IMAGE
+    if (atomic_load(&s_sco_keep)) {
+        return true;
+    }
+#endif
+    return car_wants_sco();
 }
 
 /* Idle or an outgoing call that is not answered yet. */
@@ -531,6 +563,36 @@ void output_hfp_ag_call_reset(const char *why)
     }
 }
 
+/* Control task: open the car's SCO for a forwarded active call if the stack did
+ * not, and close one that outlived its call. A car that closes the SCO itself
+ * during the call (a "use handset" button) is left alone. */
+static void sco_tick(uint32_t now)
+{
+    esp_bd_addr_t peer;
+    bool up = atomic_load_explicit(&s_sco_up, memory_order_acquire);
+    bool active = output_hfp_ag_call_fwd() && car_get(NULL) == FAKE_CALL_ACTIVE;
+    if (!active) {
+        s_sco_tries = 0U;
+        s_sco_seen = false;
+        s_sco_try_ms = now;
+    } else if (up) {
+        s_sco_seen = true;
+    } else if (!s_sco_seen && s_sco_tries < CAR_SCO_TRIES &&
+               (uint32_t)(now - s_sco_try_ms) >= (s_sco_tries == 0U ? 1000U : CAR_SCO_RETRY_MS) &&
+               slc_peer(peer)) {
+        s_sco_tries++;
+        s_sco_try_ms = now;
+        esp_err_t error = esp_hf_ag_audio_connect(peer);
+        ESP_LOGW(TAG, "CARCALL forwarded call without car SCO: open requested (%u/%u): %s",
+                 (unsigned)s_sco_tries, (unsigned)CAR_SCO_TRIES, esp_err_to_name(error));
+    }
+    if (up && !sco_keep() && (uint32_t)(now - s_sco_drop_ms) >= 2000U && slc_peer(peer)) {
+        s_sco_drop_ms = now;
+        esp_err_t error = esp_hf_ag_audio_disconnect(peer);
+        ESP_LOGI(TAG, "CARCALL car SCO with no call: close requested: %s", esp_err_to_name(error));
+    }
+}
+
 void output_hfp_ag_call_tick(bool link_alive)
 {
     uint32_t now = now_ms();
@@ -553,6 +615,7 @@ void output_hfp_ag_call_tick(bool link_alive)
     if (output_hfp_ag_call_fwd() && stale && shown != FAKE_CALL_IDLE) {
         car_set(FAKE_CALL_IDLE, false, NULL, link_alive ? "phone state stale" : "S31 link down");
     }
+    sco_tick(now);
 }
 
 esp_err_t output_hfp_ag_set_call_fwd(bool on)
@@ -583,7 +646,6 @@ void output_hfp_ag_get_call_stats(output_hfp_ag_call_stats_t *stats)
  * call_sco_keep | call_sco_drop | call_sco_open | call_hold | call_unhold.
  * The probe's calls are refused while forwarding is on (the phone owns the state). */
 #define FAKE_CALL_NUMBER "5550100"
-static atomic_bool s_sco_keep;
 static atomic_bool s_hold_car;
 
 bool output_hfp_ag_probe_holds_car(void)
@@ -789,15 +851,16 @@ static void hfp_ag_callback(esp_hf_cb_event_t event, esp_hf_cb_param_t *param)
         break;
     }
     case ESP_HF_AUDIO_STATE_EVT: {
-        bool up = param->audio_stat.state == ESP_HF_AUDIO_STATE_CONNECTED ||
-                  param->audio_stat.state == ESP_HF_AUDIO_STATE_CONNECTED_MSBC;
-#if CONFIG_LARKBRIDGE_TEST_IMAGE
-        bool keep = atomic_load(&s_sco_keep);
-#else
-        bool keep = false;
-#endif
-        ESP_LOGI(TAG, "CARBTN hfp SCO state=%d (%s)", (int)param->audio_stat.state,
-                 !up ? "down" : keep ? "kept for the probe" : "dropped: no call audio relayed yet");
+        bool msbc = param->audio_stat.state == ESP_HF_AUDIO_STATE_CONNECTED_MSBC;
+        bool up = msbc || param->audio_stat.state == ESP_HF_AUDIO_STATE_CONNECTED;
+        bool keep = up && sco_keep();
+        atomic_store_explicit(&s_sco_up, up, memory_order_release);
+        ESP_LOGI(TAG, "CARBTN hfp SCO state=%d %s frame=%u (%s)", (int)param->audio_stat.state,
+                 msbc ? "mSBC" : "CVSD", (unsigned)param->audio_stat.preferred_frame_size,
+                 !up    ? "down"
+                 : keep ? "kept: call audio to the car"
+                        : "dropped: no forwarded call");
+        output_call_audio_sco(keep ? (msbc ? 16000U : 8000U) : 0U);
         if (up && !keep) {
             (void)esp_hf_ag_audio_disconnect(param->audio_stat.remote_addr);
         }
@@ -914,6 +977,7 @@ static void hfp_ag_callback(esp_hf_cb_event_t event, esp_hf_cb_param_t *param)
 esp_err_t output_hfp_ag_init(void)
 {
     atomic_init(&s_slc_up, false);
+    atomic_init(&s_sco_up, false);
     if (s_car_lock == NULL) {
         s_car_lock = xSemaphoreCreateMutexStatic(&s_car_lock_buf);
     }
@@ -930,6 +994,7 @@ esp_err_t output_hfp_ag_init(void)
         error = esp_hf_ag_init();
     }
     if (error == ESP_OK) {
+        (void)output_call_audio_register();
         atomic_store_explicit(&s_initialized, true, memory_order_release);
         ESP_LOGI(TAG, "HFP Audio Gateway on: cars see a phone service (call_fwd %s)",
                  output_hfp_ag_call_fwd() ? "on" : "off");

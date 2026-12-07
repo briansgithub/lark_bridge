@@ -7,6 +7,7 @@
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "output_call_audio.h"
 #include "output_telemetry.h"
 #include "sdkconfig.h"
 
@@ -171,6 +172,9 @@ static void i2s_reader_task(void *context) {
             if (atomic_load_explicit(&s_capture_active, memory_order_acquire)) {
                 ring_write_overwrite_oldest(s_i2s_buffer, bytes_read);
             }
+            /* During a forwarded call the car's SCO plays the same stream. */
+            output_call_audio_feed((const int16_t *)s_i2s_buffer,
+                                   bytes_read / PCM_BYTES_PER_FRAME);
             portENTER_CRITICAL(&s_ring.mux);
             int64_t now_us = esp_timer_get_time();
             if (s_last_read_us != 0 && now_us > s_last_read_us) {

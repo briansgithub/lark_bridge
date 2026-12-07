@@ -5,6 +5,7 @@ idf_component_register(
         "output_avrcp_meta.c"
         "output_meta_cache.c"
         "output_bluetooth.c"
+        "output_call_audio.c"
         "output_control.c"
         "output_fake_call.c"
         "output_hfp_ag.c"

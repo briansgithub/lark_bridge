@@ -70,3 +70,12 @@ else()
 endif()
 
 add_test(NAME bridge_call_tests COMMAND bridge_call_tests)
+
+add_executable(bridge_sco_tests test_sco.c)
+target_link_libraries(bridge_sco_tests PRIVATE bridge_common)
+if(MSVC)
+    target_compile_options(bridge_sco_tests PRIVATE /W4 /WX /experimental:c11atomics)
+else()
+    target_compile_options(bridge_sco_tests PRIVATE -Wall -Wextra -Wpedantic -Werror)
+endif()
+add_test(NAME bridge_sco_tests COMMAND bridge_sco_tests)
