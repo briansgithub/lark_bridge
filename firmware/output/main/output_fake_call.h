@@ -40,6 +40,21 @@ typedef struct {
 
 fake_call_ind_t fake_call_indicators(fake_call_state_t state, bool incoming_origin);
 
+/* The car's +CLCC list: the shown call, plus (forwarding) the phone's second call
+ * while its call indicator is 1: `setup2` its callsetup (1 waiting, 2 dialing,
+ * 3 alerting) and `held` its callheld (1 held+active, 2 held only). */
+typedef struct {
+    int status;   /* +CLCC stat */
+    int incoming; /* +CLCC dir */
+} fake_call_entry_t;
+
+typedef struct {
+    int count;
+    fake_call_entry_t call[2];
+} fake_call_list_t;
+
+fake_call_list_t fake_call_list(fake_call_ind_t shown, int setup2, int held);
+
 const char *fake_call_state_name(fake_call_state_t state);
 
 /* Call forwarding: the car state that shows the phone's indicators. One call

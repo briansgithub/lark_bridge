@@ -59,6 +59,33 @@ fake_call_ind_t fake_call_indicators(fake_call_state_t state, bool incoming_orig
     return ind;
 }
 
+fake_call_list_t fake_call_list(fake_call_ind_t shown, int setup2, int held)
+{
+    fake_call_list_t list = {0};
+    if (shown.clcc_status < 0) {
+        return list;
+    }
+    list.call[0].status = shown.clcc_status;
+    list.call[0].incoming = shown.clcc_incoming;
+    list.count = 1;
+    if (!shown.call) {
+        return list;
+    }
+    if (held == 2) {
+        list.call[0].status = 1; /* held: the second call is being set up */
+    }
+    if (setup2 >= 1 && setup2 <= 3) {
+        list.call[1].status = setup2 == 1 ? 5 : setup2; /* waiting / dialing / alerting */
+        list.call[1].incoming = setup2 == 1 ? 1 : 0;
+        list.count = 2;
+    } else if (held == 1) {
+        list.call[1].status = 1; /* one active, one held */
+        list.call[1].incoming = 0;
+        list.count = 2;
+    }
+    return list;
+}
+
 fake_call_state_t fake_call_from_phone(bool phone_up, int call, int callsetup, bool *incoming)
 {
     if (incoming != NULL) {

@@ -78,9 +78,37 @@ static void test_phone_state_maps_to_car(void)
     CHECK(i.call == 0 && i.callsetup == 3);
 }
 
+/* Case D (Pixel 9 Pro): the car dials again during an active call. */
+static void test_second_call_list(void)
+{
+    fake_call_ind_t active = fake_call_indicators(FAKE_CALL_ACTIVE, false);
+    fake_call_list_t l = fake_call_list(active, 0, 0);
+    CHECK(l.count == 1 && l.call[0].status == 0);
+    /* Second outgoing call alerting, first on hold. */
+    l = fake_call_list(active, 3, 2);
+    CHECK(l.count == 2 && l.call[0].status == 1 && l.call[1].status == 3 &&
+          l.call[1].incoming == 0);
+    /* Dialing before the phone holds the first call. */
+    l = fake_call_list(active, 2, 0);
+    CHECK(l.count == 2 && l.call[0].status == 0 && l.call[1].status == 2);
+    /* A waiting incoming call. */
+    l = fake_call_list(active, 1, 0);
+    CHECK(l.count == 2 && l.call[1].status == 5 && l.call[1].incoming == 1);
+    /* One active, one held. */
+    l = fake_call_list(active, 0, 1);
+    CHECK(l.count == 2 && l.call[0].status == 0 && l.call[1].status == 1);
+    /* No call: nothing listed, whatever the overlay says. */
+    l = fake_call_list(fake_call_indicators(FAKE_CALL_IDLE, false), 3, 2);
+    CHECK(l.count == 0);
+    /* An unanswered call ignores the overlay. */
+    l = fake_call_list(fake_call_indicators(FAKE_CALL_ALERTING, false), 3, 2);
+    CHECK(l.count == 1 && l.call[0].status == 3);
+}
+
 int main(void)
 {
     test_phone_state_maps_to_car();
+    test_second_call_list();
     test_answer_only_connects_a_ringing_call();
     test_hangup_ends_every_state();
     test_dial_only_from_idle();

@@ -38,6 +38,11 @@ static fake_call_state_t s_car = FAKE_CALL_IDLE;
 static bool s_car_incoming;
 static bool s_car_voice;
 static char s_car_number[BRIDGE_CALL_NUMBER_MAX + 1U];
+/* A second call on top of the car's active call (forwarding): the phone's
+ * callsetup (a second outgoing call, or a waiting one) and callheld while its
+ * call indicator is 1. Zero whenever s_car is not FAKE_CALL_ACTIVE. */
+static uint8_t s_car_setup2;
+static uint8_t s_car_held;
 
 /* Forwarding bookkeeping, also under s_car_mux. */
 static bool s_phone_valid;
@@ -172,6 +177,79 @@ static void car_unlock(bool held)
     }
 }
 
+/* Space indicator changes like a phone does. A burst (+CIEV callsetup, call,
+ * callsetup within 2 ms) left the rig's hands-free unit ignoring calls until
+ * it restarted (btmon, soak 3); a car's stack may be as fragile. */
+static uint32_t s_car_last_ind_ms;
+
+static void car_indicator_gap(void)
+{
+    uint32_t since = now_ms() - s_car_last_ind_ms;
+    if (since < CAR_INDICATOR_GAP_MS) {
+        vTaskDelay(pdMS_TO_TICKS(CAR_INDICATOR_GAP_MS - since));
+    }
+}
+
+/* One spaced +CIEV for the second-call overlay, ordered against CLCC/CIND answers. */
+static void car_second_ciev(esp_hf_ciev_report_type_t type, uint8_t value, const char *what,
+                            const char *cause)
+{
+    esp_bd_addr_t peer;
+    if (!slc_peer(peer)) {
+        return;
+    }
+    car_indicator_gap();
+    bool held = car_lock();
+    esp_err_t error = esp_hf_ag_ciev_report(peer, type, value);
+    s_car_last_ind_ms = now_ms();
+    car_unlock(held);
+    ESP_LOGW(TAG, "CARCALL second call: %s=%u (%s): %s", what, (unsigned)value, cause,
+             esp_err_to_name(error));
+}
+
+/* Show the phone's second call (callsetup while call=1) and callheld to the car. */
+static void car_second_update(uint8_t setup2, uint8_t held_ind, const char *cause)
+{
+    portENTER_CRITICAL(&s_car_mux);
+    bool active = s_car == FAKE_CALL_ACTIVE;
+    uint8_t old_setup = s_car_setup2;
+    uint8_t old_held = s_car_held;
+    if (active) {
+        s_car_setup2 = setup2;
+        s_car_held = held_ind;
+    }
+    portEXIT_CRITICAL(&s_car_mux);
+    if (!active) {
+        return;
+    }
+    /* A phone reports a new call's setup before it holds the first one, and ends
+     * the setup before it releases the hold (Pixel 9 Pro, case D). */
+    if (setup2 != old_setup) {
+        car_second_ciev(ESP_HF_IND_TYPE_CALLSETUP, setup2, "callsetup", cause);
+    }
+    if (held_ind != old_held) {
+        car_second_ciev(ESP_HF_IND_TYPE_CALLHELD, held_ind, "callheld", cause);
+    }
+}
+
+/* The car's active call is ending: close the overlay first, so no second call
+ * or hold is left on the car (a car keeps a dialing call it was never told ended). */
+static void car_second_clear(const char *cause)
+{
+    portENTER_CRITICAL(&s_car_mux);
+    uint8_t old_setup = s_car_setup2;
+    uint8_t old_held = s_car_held;
+    s_car_setup2 = 0U;
+    s_car_held = 0U;
+    portEXIT_CRITICAL(&s_car_mux);
+    if (old_setup != 0U) {
+        car_second_ciev(ESP_HF_IND_TYPE_CALLSETUP, 0U, "callsetup", cause);
+    }
+    if (old_held != 0U) {
+        car_second_ciev(ESP_HF_IND_TYPE_CALLHELD, 0U, "callheld", cause);
+    }
+}
+
 /* Move the car's call to `next` and send the indicators a phone would. With no
  * hands-free link the state is only stored: the car reads it with AT+CIND? when
  * it connects. `number` may be NULL or empty. */
@@ -183,15 +261,11 @@ static void car_set(fake_call_state_t next, bool incoming, const char *number, c
     }
     esp_bd_addr_t peer;
     bool linked = slc_peer(peer);
-    /* Space indicator changes like a phone does. A burst (+CIEV callsetup, call,
-     * callsetup within 2 ms) left the rig's hands-free unit ignoring calls until
-     * it restarted (btmon, soak 3); a car's stack may be as fragile. */
-    static uint32_t last_ms;
+    if (next != FAKE_CALL_ACTIVE) {
+        car_second_clear(cause);
+    }
     if (linked) {
-        uint32_t since = now_ms() - last_ms;
-        if (since < CAR_INDICATOR_GAP_MS) {
-            vTaskDelay(pdMS_TO_TICKS(CAR_INDICATOR_GAP_MS - since));
-        }
+        car_indicator_gap();
     }
     bool held = car_lock();
     portENTER_CRITICAL(&s_car_mux);
@@ -206,7 +280,7 @@ static void car_set(fake_call_state_t next, bool incoming, const char *number, c
                  fake_call_state_name(next), cause);
         return;
     }
-    last_ms = now_ms();
+    s_car_last_ind_ms = now_ms();
     fake_call_ind_t ind = fake_call_indicators(next, incoming);
     esp_hf_call_status_t call = ind.call ? ESP_HF_CALL_STATUS_CALL_IN_PROGRESS
                                          : ESP_HF_CALL_STATUS_NO_CALLS;
@@ -247,6 +321,8 @@ static void car_forget(void)
     fake_call_state_t prev = s_car;
     s_car = FAKE_CALL_IDLE;
     s_car_voice = false;
+    s_car_setup2 = 0U;
+    s_car_held = 0U;
     portEXIT_CRITICAL(&s_car_mux);
     if (prev != FAKE_CALL_IDLE) {
         ESP_LOGW(TAG, "CARCALL %s -> idle (car link dropped)", fake_call_state_name(prev));
@@ -416,6 +492,9 @@ void output_hfp_ag_on_call_state(const bridge_call_state_t *state)
         }
         car_set(next, incoming, state->number, "phone");
     }
+    if (next == FAKE_CALL_ACTIVE) {
+        car_second_update(state->callsetup, state->held <= 2U ? state->held : 0U, "phone");
+    }
     esp_bd_addr_t peer;
     if (voice_change && slc_peer(peer)) {
         esp_err_t error = esp_hf_ag_vra_control(
@@ -583,6 +662,14 @@ static void on_car_dial(const char *number, bool redial, bool memory)
             respond_dial(false, "memory dial not supported");
             return;
         }
+        /* This AG offers no three-way calling (AT+CHLD), so a car cannot end or
+         * swap a second call: PipeWire refuses Hangup on both calls once one is
+         * held ("not supported on this Audio Gateway"; Pixel 9 Pro, case D). Refuse
+         * the second dial so the car never shows a call it cannot end. */
+        if (car_get(NULL) != FAKE_CALL_IDLE) {
+            respond_dial(false, "a call is in progress (no three-way calling)");
+            return;
+        }
         forward_car_command(redial ? CAR_BLDN : CAR_DIAL, number, 0);
         return;
     }
@@ -711,13 +798,18 @@ static void hfp_ag_callback(esp_hf_cb_event_t event, esp_hf_cb_param_t *param)
         /* Network present; full signal and battery; the call the car is shown. */
         bool held = car_lock();
         fake_call_ind_t ind = fake_call_indicators(car_get(NULL), false);
+        portENTER_CRITICAL(&s_car_mux);
+        uint8_t setup2 = s_car_setup2;
+        uint8_t held_ind = s_car_held;
+        portEXIT_CRITICAL(&s_car_mux);
         (void)esp_hf_ag_cind_response(param->cind_rep.remote_addr,
                                       ind.call ? ESP_HF_CALL_STATUS_CALL_IN_PROGRESS
                                                : ESP_HF_CALL_STATUS_NO_CALLS,
-                                      (esp_hf_call_setup_status_t)ind.callsetup,
+                                      (esp_hf_call_setup_status_t)(setup2 != 0U ? setup2
+                                                                                : ind.callsetup),
                                       ESP_HF_NETWORK_STATE_AVAILABLE, 5,
                                       ESP_HF_ROAMING_STATUS_INACTIVE, 5,
-                                      ESP_HF_CALL_HELD_STATUS_NONE);
+                                      (esp_hf_call_held_status_t)held_ind);
         car_unlock(held);
         ESP_LOGI(TAG, "CARBTN hfp CIND? (answered call=%d callsetup=%d)", ind.call,
                  ind.callsetup);
@@ -731,18 +823,21 @@ static void hfp_ag_callback(esp_hf_cb_event_t event, esp_hf_cb_param_t *param)
         bool incoming = false;
         bool held = car_lock();
         fake_call_ind_t ind = fake_call_indicators(car_get(&incoming), incoming);
-        ESP_LOGI(TAG, "CARBTN hfp CLCC? (calls listed: %d)", ind.clcc_status >= 0);
-        if (ind.clcc_status >= 0) {
-            char number[BRIDGE_CALL_NUMBER_MAX + 1U];
-            portENTER_CRITICAL(&s_car_mux);
-            memcpy(number, s_car_number, sizeof(number));
-            portEXIT_CRITICAL(&s_car_mux);
-            (void)esp_hf_ag_clcc_response(param->clcc_rep.remote_addr, 1,
-                                          (esp_hf_current_call_direction_t)ind.clcc_incoming,
-                                          (esp_hf_current_call_status_t)ind.clcc_status,
+        char number[BRIDGE_CALL_NUMBER_MAX + 1U];
+        portENTER_CRITICAL(&s_car_mux);
+        memcpy(number, s_car_number, sizeof(number));
+        uint8_t setup2 = s_car_setup2;
+        uint8_t held_ind = s_car_held;
+        portEXIT_CRITICAL(&s_car_mux);
+        fake_call_list_t list = fake_call_list(ind, setup2, held_ind);
+        ESP_LOGI(TAG, "CARBTN hfp CLCC? (calls listed: %d)", list.count);
+        for (int i = 0; i < list.count; i++) {
+            (void)esp_hf_ag_clcc_response(param->clcc_rep.remote_addr, i + 1,
+                                          (esp_hf_current_call_direction_t)list.call[i].incoming,
+                                          (esp_hf_current_call_status_t)list.call[i].status,
                                           ESP_HF_CURRENT_CALL_MODE_VOICE,
                                           ESP_HF_CURRENT_CALL_MPTY_TYPE_SINGLE,
-                                          number[0] != '\0' ? number : NULL,
+                                          i == 0 && number[0] != '\0' ? number : NULL,
                                           ESP_HF_CALL_ADDR_TYPE_UNKNOWN);
         }
         /* index 0 ends the list with OK. */
