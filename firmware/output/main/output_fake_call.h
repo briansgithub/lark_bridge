@@ -63,4 +63,11 @@ const char *fake_call_state_name(fake_call_state_t state);
  * no phone link means no call. *incoming is set for a ringing call. */
 fake_call_state_t fake_call_from_phone(bool phone_up, int call, int callsetup, bool *incoming);
 
+/* The second-call callsetup to show the car while its call is active. When the
+ * car's call has just become active (became_active), a callsetup still non-zero
+ * belongs to that call (a phone reports call=1 before callsetup=0 when a call is
+ * answered), not to a second one: it is hidden (*stale) until the phone reports
+ * callsetup=0. Only a callsetup that rises after that is a second call. */
+int fake_call_second_setup(bool became_active, int callsetup, bool *stale);
+
 #endif

@@ -105,9 +105,29 @@ static void test_second_call_list(void)
     CHECK(l.count == 1 && l.call[0].status == 3);
 }
 
+/* 9 Pro, case 15: the car answers a ringing call; the phone reports call=1 with
+ * callsetup still 1, then callsetup=0. That callsetup is not a waiting call. */
+static void test_answered_call_setup_is_not_a_second_call(void)
+{
+    bool stale = false;
+    CHECK(fake_call_second_setup(true, 1, &stale) == 0 && stale);  /* call=1, setup=1 */
+    CHECK(fake_call_second_setup(false, 1, &stale) == 0 && stale); /* repeated snapshot */
+    CHECK(fake_call_second_setup(false, 0, &stale) == 0 && !stale);
+    CHECK(fake_call_second_setup(false, 1, &stale) == 1);          /* a real waiting call */
+    CHECK(fake_call_second_setup(false, 0, &stale) == 0);
+    stale = false; /* an outgoing call answered: alerting (3) left over */
+    CHECK(fake_call_second_setup(true, 3, &stale) == 0 && stale);
+    CHECK(fake_call_second_setup(false, 0, &stale) == 0 && !stale);
+    stale = false; /* case D: car dials during an active call */
+    CHECK(fake_call_second_setup(false, 2, &stale) == 2);
+    CHECK(fake_call_second_setup(false, 3, &stale) == 3);
+    CHECK(fake_call_second_setup(true, 0, &stale) == 0 && !stale);
+}
+
 int main(void)
 {
     test_phone_state_maps_to_car();
+    test_answered_call_setup_is_not_a_second_call();
     test_second_call_list();
     test_answer_only_connects_a_ringing_call();
     test_hangup_ends_every_state();

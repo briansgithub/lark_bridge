@@ -112,6 +112,17 @@ fake_call_state_t fake_call_from_phone(bool phone_up, int call, int callsetup, b
     }
 }
 
+int fake_call_second_setup(bool became_active, int callsetup, bool *stale)
+{
+    if (became_active && callsetup != 0) {
+        *stale = true;
+    }
+    if (callsetup == 0) {
+        *stale = false;
+    }
+    return *stale ? 0 : callsetup;
+}
+
 const char *fake_call_state_name(fake_call_state_t state)
 {
     switch (state) {

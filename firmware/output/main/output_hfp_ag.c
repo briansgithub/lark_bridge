@@ -43,6 +43,9 @@ static char s_car_number[BRIDGE_CALL_NUMBER_MAX + 1U];
  * call indicator is 1. Zero whenever s_car is not FAKE_CALL_ACTIVE. */
 static uint8_t s_car_setup2;
 static uint8_t s_car_held;
+/* The phone's callsetup left over from the call that just became active (see
+ * fake_call_second_setup): hidden from the car until the phone clears it. */
+static bool s_car_setup_stale;
 
 /* Forwarding bookkeeping, also under s_car_mux. */
 static bool s_phone_valid;
@@ -241,6 +244,7 @@ static void car_second_clear(const char *cause)
     uint8_t old_held = s_car_held;
     s_car_setup2 = 0U;
     s_car_held = 0U;
+    s_car_setup_stale = false;
     portEXIT_CRITICAL(&s_car_mux);
     if (old_setup != 0U) {
         car_second_ciev(ESP_HF_IND_TYPE_CALLSETUP, 0U, "callsetup", cause);
@@ -323,6 +327,7 @@ static void car_forget(void)
     s_car_voice = false;
     s_car_setup2 = 0U;
     s_car_held = 0U;
+    s_car_setup_stale = false;
     portEXIT_CRITICAL(&s_car_mux);
     if (prev != FAKE_CALL_IDLE) {
         ESP_LOGW(TAG, "CARCALL %s -> idle (car link dropped)", fake_call_state_name(prev));
@@ -493,7 +498,11 @@ void output_hfp_ag_on_call_state(const bridge_call_state_t *state)
         car_set(next, incoming, state->number, "phone");
     }
     if (next == FAKE_CALL_ACTIVE) {
-        car_second_update(state->callsetup, state->held <= 2U ? state->held : 0U, "phone");
+        portENTER_CRITICAL(&s_car_mux);
+        int setup2 = fake_call_second_setup(shown != FAKE_CALL_ACTIVE, state->callsetup,
+                                            &s_car_setup_stale);
+        portEXIT_CRITICAL(&s_car_mux);
+        car_second_update((uint8_t)setup2, state->held <= 2U ? state->held : 0U, "phone");
     }
     esp_bd_addr_t peer;
     if (voice_change && slc_peer(peer)) {

@@ -234,6 +234,16 @@ seconds later. Incoming calls (case 15) and Discord (17) were not run: nobody to
 | S31 reboot during a call (x2) | Pass, but once the AT stall below |
 | 32UE reset during a call | Pass. The car shows the call again after it reconnects. |
 | Soak: car dials, car hangs up, 10 cycles | Pass 10/10 (every call placed and ended by the car; no reboots, no rig misses) |
+| 15b incoming call (12-07, a Google Voice Wi-Fi call from the 7a), car rejects while ringing | Pass. Car shows it ringing 0.7 s after the phone; the car's reject ends it in 1.2 s. |
+| 15 incoming call, car answers, car hangs up | **Failed, fixed** (below); pass after: answered in 0.5 s, the car's hang-up ends it in 2.2 s |
+
+**Fixed (12-07): phantom waiting call after the car answers.** When a call is answered the
+9 Pro reports call=1 while callsetup is still 1, then callsetup=0. The second-call overlay
+(b4a20f3) took that leftover callsetup for a second, waiting call: PipeWire created a
+"waiting" call2 and kept it after the phone cleared callsetup and even after the call ended,
+so the car's hang-up went to call2 and failed. The 32UE now ignores a callsetup left over from
+the call that just became active until the phone clears it (`fake_call_second_setup`,
+host-tested); only a callsetup that rises after that is a second call. Case D still passes.
 
 **Fixed (b4a20f3): second call.** When the car dialled during an active call, the 9 Pro held
 the first call and set up a second (call=1, callsetup=3, callheld=2). The 32UE kept the car on
