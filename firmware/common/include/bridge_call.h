@@ -84,10 +84,11 @@ size_t bridge_call_state_encode(const bridge_call_state_t *state, uint8_t *paylo
                                 size_t capacity);
 bool bridge_call_state_decode(const uint8_t *payload, size_t length, bridge_call_state_t *state);
 
-/* Test-image dial allowlist: 555-01xx (fictional) or exactly `allowed` (digits,
- * may be empty). A leading "+1" or "1" on an 11-digit North American number is
- * ignored on both sides. Release images do not call this. */
-bool bridge_call_dial_allowed(const char *number, const char *allowed);
+/* Test-image dial allowlist: exactly `allowed` (digits, may be empty), or 555-01xx
+ * (fictional) when `fictional_ok`. A leading "+1" or "1" on an 11-digit North
+ * American number is ignored on both sides. Emergency numbers are always refused,
+ * even when allowed. Release images do not call this. */
+bool bridge_call_dial_allowed(const char *number, const char *allowed, bool fictional_ok);
 
 /* Masks a number for logs: "len=10 last2=47". */
 void bridge_call_mask(const char *number, char *out, size_t capacity);

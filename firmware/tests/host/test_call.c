@@ -106,17 +106,27 @@ static void test_result_and_state(void)
 
 static void test_dial_allowlist(void)
 {
-    CHECK(bridge_call_dial_allowed("5550100", ""));
-    CHECK(bridge_call_dial_allowed("5550199", NULL));
-    CHECK(!bridge_call_dial_allowed("5550200", ""));
-    CHECK(!bridge_call_dial_allowed("911", ""));
-    CHECK(!bridge_call_dial_allowed("911", "9995551234"));
-    CHECK(bridge_call_dial_allowed("9995551234", "9995551234"));
-    CHECK(bridge_call_dial_allowed("19995551234", "9995551234"));
-    CHECK(bridge_call_dial_allowed("+19995551234", "(999) 555-1234"));
-    CHECK(!bridge_call_dial_allowed("9995551235", "9995551234"));
-    CHECK(!bridge_call_dial_allowed("999555123", "9995551234"));
-    CHECK(!bridge_call_dial_allowed("", "9995551234"));
+    CHECK(bridge_call_dial_allowed("5550100", "", true));
+    CHECK(bridge_call_dial_allowed("5550199", NULL, true));
+    CHECK(!bridge_call_dial_allowed("5550200", "", true));
+    CHECK(!bridge_call_dial_allowed("911", "", true));
+    CHECK(!bridge_call_dial_allowed("911", "9995551234", true));
+    CHECK(bridge_call_dial_allowed("9995551234", "9995551234", true));
+    CHECK(bridge_call_dial_allowed("19995551234", "9995551234", true));
+    CHECK(bridge_call_dial_allowed("+19995551234", "(999) 555-1234", true));
+    CHECK(!bridge_call_dial_allowed("9995551235", "9995551234", true));
+    CHECK(!bridge_call_dial_allowed("999555123", "9995551234", true));
+    CHECK(!bridge_call_dial_allowed("", "9995551234", true));
+    /* Strict mode (a phone with a SIM): only the allowed number. */
+    CHECK(!bridge_call_dial_allowed("5550100", "", false));
+    CHECK(!bridge_call_dial_allowed("5550100", "9995551234", false));
+    CHECK(bridge_call_dial_allowed("9995551234", "9995551234", false));
+    /* Emergency numbers are refused even when allowed. */
+    CHECK(!bridge_call_dial_allowed("911", "911", true));
+    CHECK(!bridge_call_dial_allowed("112", "112", false));
+    CHECK(!bridge_call_dial_allowed("9111", "9111", true));
+    CHECK(!bridge_call_dial_allowed("999", "999", true));
+    CHECK(!bridge_call_dial_allowed("*#", "", true));
     char masked[32];
     bridge_call_mask("9995551234", masked, sizeof(masked));
     CHECK(strcmp(masked, "len=10 last2=34") == 0);

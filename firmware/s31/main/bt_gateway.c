@@ -327,8 +327,15 @@ static bool s_call_result_ready;
 static bridge_call_result_t s_call_result;
 static atomic_uint s_call_commands;
 static atomic_uint s_call_failures;
+/* The phone's CIND service indicator. Starts true, so a test image treats an
+ * unknown phone as one with a SIM until the phone says otherwise. */
+static atomic_bool s_phone_service = true;
 #if CONFIG_LARKBRIDGE_TEST_IMAGE
 static char s_dial_allow[BRIDGE_CALL_NUMBER_MAX + 1U]; /* RAM only; set by `call allow` */
+/* `call allow only <n>`: the fictional 555-01xx range is refused too. It is also
+ * refused whenever the phone reports network service: on a phone with a SIM a
+ * 555 number is a real call. */
+static bool s_dial_only;
 /* Redial calls the phone's last number, which no allowlist can check: off until
  * `call allow redial` (RAM only). */
 static bool s_redial_allow;
@@ -463,8 +470,10 @@ esp_err_t s31_bt_call_command(const bridge_call_command_t *command)
         return ESP_ERR_INVALID_STATE;
     }
 #if CONFIG_LARKBRIDGE_TEST_IMAGE
+    bool fictional_ok = !s_dial_only &&
+                        !atomic_load_explicit(&s_phone_service, memory_order_acquire);
     if (command->kind == BRIDGE_CALL_CMD_DIAL &&
-        !bridge_call_dial_allowed(command->arg, s_dial_allow)) {
+        !bridge_call_dial_allowed(command->arg, s_dial_allow, fictional_ok)) {
         ESP_LOGW(TAG, "PHONECMD id=%u dial %s -> refused: not on the test dial allowlist",
                  command->id, masked);
         atomic_fetch_add(&s_call_failures, 1U);
@@ -575,19 +584,27 @@ bool s31_bt_call_test(const char *target, const char *verb, const char *arg)
         return true;
     }
     if (strcmp(target, "allow") == 0) {
+        /* call allow <n> | call allow only <n> | call allow none */
+        bool only = strcmp(verb, "only") == 0;
+        const char *number = only ? (arg != NULL ? arg : "") : verb;
         portENTER_CRITICAL(&s_call_mux);
         bool clear = strcmp(verb, "none") == 0;
+        bool ok = clear || bridge_call_number_valid(number);
         if (clear) {
             s_dial_allow[0] = '\0';
-        } else if (bridge_call_number_valid(verb)) {
-            strncpy(s_dial_allow, verb, BRIDGE_CALL_NUMBER_MAX);
+            s_dial_only = false;
+        } else if (ok) {
+            strncpy(s_dial_allow, number, BRIDGE_CALL_NUMBER_MAX);
             s_dial_allow[BRIDGE_CALL_NUMBER_MAX] = '\0';
+            s_dial_only = only;
         }
-        bool ok = clear || bridge_call_number_valid(verb);
         portEXIT_CRITICAL(&s_call_mux);
         char masked[32];
-        bridge_call_mask(clear ? "" : verb, masked, sizeof(masked));
-        ESP_LOGW(TAG, "TEST: dial allowlist = 555-01xx + %s", ok ? masked : "(unchanged, bad number)");
+        bridge_call_mask(clear ? "" : number, masked, sizeof(masked));
+        ESP_LOGW(TAG, "TEST: dial allowlist = %s%s (phone service %d)",
+                 s_dial_only ? "only " : "555-01xx unless the phone has service + ",
+                 ok ? masked : "(unchanged, bad number)",
+                 (int)atomic_load(&s_phone_service));
         return ok;
     }
     if (strcmp(target, "phone") != 0 || verb == NULL) {
@@ -726,6 +743,14 @@ static void hfp_callback(esp_hf_client_cb_event_t event, esp_hf_client_cb_param_
         call_state_set(1, parameter->call_setup.status <= 3 ? (uint8_t)parameter->call_setup.status
                                                              : 0U,
                        "callsetup");
+        break;
+    case ESP_HF_CLIENT_CIND_SERVICE_AVAILABILITY_EVT:
+        atomic_store_explicit(&s_phone_service,
+                              parameter->service_availability.status ==
+                                  ESP_HF_NETWORK_STATE_AVAILABLE,
+                              memory_order_release);
+        ESP_LOGI(TAG, "CALLSTATE phone network service %d",
+                 (int)parameter->service_availability.status);
         break;
     case ESP_HF_CLIENT_CIND_CALL_HELD_EVT:
         call_state_set(2, parameter->call_held.status <= 2 ? (uint8_t)parameter->call_held.status

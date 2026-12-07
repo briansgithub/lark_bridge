@@ -224,14 +224,33 @@ static void normalize(const char *number, char *out, size_t capacity)
     }
 }
 
-bool bridge_call_dial_allowed(const char *number, const char *allowed)
+/* Emergency and service short codes in common use worldwide. */
+static bool emergency(const char *digits)
+{
+    static const char *const codes[] = {"911", "112", "999", "000", "110", "119", "118",
+                                        "100", "101", "102", "108", "933", "08"};
+    if (strncmp(digits, "911", 3U) == 0) {
+        return true;
+    }
+    for (size_t i = 0U; i < sizeof(codes) / sizeof(codes[0]); ++i) {
+        if (strcmp(digits, codes[i]) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool bridge_call_dial_allowed(const char *number, const char *allowed, bool fictional_ok)
 {
     if (!bridge_call_number_valid(number)) {
         return false;
     }
     char dialed[BRIDGE_CALL_NUMBER_MAX + 1U];
     normalize(number, dialed, sizeof(dialed));
-    if (strlen(dialed) == 7U && strncmp(dialed, "55501", 5U) == 0) {
+    if (dialed[0] == '\0' || emergency(dialed)) {
+        return false;
+    }
+    if (fictional_ok && strlen(dialed) == 7U && strncmp(dialed, "55501", 5U) == 0) {
         return true;
     }
     if (allowed == NULL || allowed[0] == '\0') {
