@@ -43,6 +43,7 @@ static bridge_sequence_tracker_t s_avrcp_sequences;
 static bridge_sequence_tracker_t s_call_sequences;
 /* The output advertised BRIDGE_CAP_CALL_CONTROL: send it call state and results. */
 static _Atomic bool s_output_call;
+static _Atomic bool s_output_fwd; /* output HELLO: car call buttons forwarded now */
 static uint32_t s_call_sent_gen;
 static TickType_t s_call_sent_at;
 static pending_route_t s_pending_route;
@@ -156,6 +157,11 @@ static void note_peer_status(const bridge_packet_t *packet, uint8_t ready_flags)
 bool s31_link_output_car_connected(void)
 {
     return (atomic_load_explicit(&s_output_flags, memory_order_acquire) & BRIDGE_READY_PEER) != 0U;
+}
+
+bool s31_link_output_call_fwd(void)
+{
+    return s_output_hello_valid && atomic_load_explicit(&s_output_fwd, memory_order_acquire);
 }
 
 bool s31_link_output_car_released(void)
@@ -378,6 +384,10 @@ static void handle_packet(const bridge_packet_t *packet)
                          output_call ? " (call control)" : "");
             }
             s_output_call = output_call;
+            bool output_fwd = (capabilities & BRIDGE_CAP_CALL_FWD) != 0U;
+            if (atomic_exchange(&s_output_fwd, output_fwd) != output_fwd) {
+                ESP_LOGI(TAG, "output call forwarding %s", output_fwd ? "on" : "off");
+            }
         }
         break;
     }

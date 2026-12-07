@@ -21,7 +21,18 @@ static void step(s31_presence_t *p, bool car, bool mic, bool call, uint32_t ms)
     uint32_t end = g_now + ms;
     do {
         g_now += 250U;
-        s31_presence_input_t in = {car, mic, call, g_now};
+        s31_presence_input_t in = {car, mic, call, g_now, false};
+        g_events |= s31_presence_update(p, &in);
+    } while ((int32_t)(end - g_now) > 0);
+}
+
+/* As step(), with the 32UE forwarding car calls. */
+static void step_fwd(s31_presence_t *p, bool car, bool mic, bool call, uint32_t ms)
+{
+    uint32_t end = g_now + ms;
+    do {
+        g_now += 250U;
+        s31_presence_input_t in = {car, mic, call, g_now, true};
         g_events |= s31_presence_update(p, &in);
     } while ((int32_t)(end - g_now) > 0);
 }
@@ -154,7 +165,7 @@ static int run(uint32_t start)
     /* Sparse updates: a call where the caller misses ticks still beeps then expires. */
     if (settle_headset(&p)) return 1;
     {
-        s31_presence_input_t in = {true, false, true, g_now += 250U};
+        s31_presence_input_t in = {true, false, true, g_now += 250U, false};
         g_events |= s31_presence_update(&p, &in);
         in.now_ms = (g_now += 20000U);
         g_events |= s31_presence_update(&p, &in);
@@ -188,6 +199,27 @@ static int run(uint32_t start)
     CHECK(p.wanted == S31_PRESENCE_A2DP && !p.slow_return);
     step(&p, true, true, false, 1250U);
     CHECK(p.wanted == S31_PRESENCE_A2DP_HFP);
+
+    /* Car call forwarding (CR-V, 12-07): the car runs calls, so HFP is wanted with no
+     * mic at all, and a mic lost in a call never moves the call to the phone. */
+    s31_presence_init(&p, g_now);
+    step_fwd(&p, true, false, false, 250U);
+    CHECK(p.wanted == S31_PRESENCE_A2DP_HFP && p.car_calls);
+    take_events();
+    step_fwd(&p, true, false, true, 60000U);
+    CHECK(p.wanted == S31_PRESENCE_A2DP_HFP);
+    CHECK((take_events() & (S31_PRESENCE_EV_GRACE_START | S31_PRESENCE_EV_GRACE_EXPIRED)) == 0U);
+    /* A Lark that comes and goes mid-call changes nothing either. */
+    step_fwd(&p, true, true, true, 5000U);
+    step_fwd(&p, true, false, true, 30000U);
+    CHECK(p.wanted == S31_PRESENCE_A2DP_HFP && !p.rearm_pending);
+    CHECK((take_events() & S31_PRESENCE_EV_GRACE_EXPIRED) == 0U);
+    /* Forwarding off outside a call, no mic: back to music only, not a flaky-mic drop. */
+    step(&p, true, false, false, 250U);
+    CHECK(p.wanted == S31_PRESENCE_A2DP && !p.car_calls && !p.slow_return);
+    /* No car: nothing, forwarding or not. */
+    step_fwd(&p, false, false, false, S31_PRESENCE_CAR_ABSENT_MS + 500U);
+    CHECK(p.wanted == S31_PRESENCE_NONE);
     return 0;
 }
 

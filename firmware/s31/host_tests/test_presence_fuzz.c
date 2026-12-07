@@ -92,7 +92,7 @@ static int run(uint64_t seed, uint32_t start, unsigned int ticks)
         }
 
         s31_presence_profiles_t before = p.wanted;
-        s31_presence_input_t in = {car, mic, call, now};
+        s31_presence_input_t in = {car, mic, call, now, false}; /* car_calls: test_presence_policy.c */
         uint32_t ev = s31_presence_update(&p, &in);
         s31_presence_profiles_t w = p.wanted;
 
