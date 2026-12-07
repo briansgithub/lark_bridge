@@ -1,8 +1,11 @@
-# larkbridge-rig: pin BlueZ to the onboard controller by address (rig Pi only).
+# larkbridge-rig: pin BlueZ to the fake-car controller by address (rig Pi only).
 [Unit]
-Description=LarkBridge rig: pin Bluetooth to the onboard controller
+Description=LarkBridge rig: pin Bluetooth to the fake-car controller
 Requires=bluetooth.service
 After=bluetooth.service
+# Re-run after every bluetoothd restart: the restart powers the controller down and
+# resets its link policy (role switch back on), 2026-12-07.
+PartOf=bluetooth.service
 
 [Service]
 Type=oneshot

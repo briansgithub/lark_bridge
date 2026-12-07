@@ -39,6 +39,8 @@ while read -r idx addr; do
 done < <(bt_controllers)
 
 for id in $(rfkill_ids "$pinned"); do rfkill unblock "$id" || true; done
+(sleep 0.5) | timeout 5 btmgmt --index "${pinned#hci}" power on >/dev/null 2>&1 ||
+  warn "could not power on $pinned"
 # No role switch: the 32UE stays the central (master) of the links it opens, as with the CR-V
 # (2026-12-07). As peripheral, its own eSCO setup to this controller fails ("Invalid LMP
 # Parameters"), so the car's call audio would never open.

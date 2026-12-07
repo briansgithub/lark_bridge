@@ -320,6 +320,8 @@ for unit in larkbridge-rig-bt-pin.service larkbridge-rig-pico-idle.service; do
   put_file "$HERE/files/$unit" "/etc/systemd/system/$unit" 0644
   put_link "/etc/systemd/system/$unit" "/etc/systemd/system/multi-user.target.wants/$unit"
 done
+# bluetoothd start (not only boot) also starts the pin: see PartOf= in the unit.
+put_link /etc/systemd/system/larkbridge-rig-bt-pin.service   /etc/systemd/system/bluetooth.service.wants/larkbridge-rig-bt-pin.service
 
 {
   printf '# larkbridge-rig configuration, written by provision.sh. Edit, then re-run it.\n'

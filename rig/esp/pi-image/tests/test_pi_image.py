@@ -119,6 +119,10 @@ class ProvisionTests(unittest.TestCase):
         for unit in ("larkbridge-rig-bt-pin.service", "larkbridge-rig-pico-idle.service"):
             self.assertEqual(os.readlink(r / "etc/systemd/system/multi-user.target.wants" / unit),
                              f"/etc/systemd/system/{unit}")
+        self.assertEqual(os.readlink(r / "etc/systemd/system/bluetooth.service.wants/larkbridge-rig-bt-pin.service"),
+                         "/etc/systemd/system/larkbridge-rig-bt-pin.service")
+        self.assertIn("PartOf=bluetooth.service",
+                      (r / "etc/systemd/system/larkbridge-rig-bt-pin.service").read_text())
         self.assertEqual(os.readlink(r / "etc/systemd/system/serial-getty@ttyS0.service"), "/dev/null")
         self.assertTrue((r / "var/lib/systemd/linger/admin").is_file())
         self.assertEqual((r / "etc/hostname").read_text(), "larkbridge-rig\n")
