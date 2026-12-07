@@ -8,6 +8,7 @@
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "output_bluetooth.h"
 #include "output_control.h"
@@ -145,6 +146,32 @@ static fake_call_state_t car_get(bool *incoming)
     return state;
 }
 
+/* Idle or an outgoing call that is not answered yet. */
+static bool car_setup_only(fake_call_state_t state)
+{
+    return state == FAKE_CALL_IDLE || state == FAKE_CALL_DIALING || state == FAKE_CALL_ALERTING;
+}
+
+/* Orders the car's call changes against the stack's answers to AT+CLCC and
+ * AT+CIND?. Both are queued to the stack from different tasks: without this, a
+ * CLCC answer built from "alerting" went out after the +CIEV: 2,0 that ended the
+ * call, and the rig re-created the call from it (btmon, 2 of 12 dials). The wait
+ * is bounded so that a full stack queue cannot deadlock the two tasks. */
+static SemaphoreHandle_t s_car_lock;
+static StaticSemaphore_t s_car_lock_buf;
+
+static bool car_lock(void)
+{
+    return s_car_lock != NULL && xSemaphoreTake(s_car_lock, pdMS_TO_TICKS(500)) == pdTRUE;
+}
+
+static void car_unlock(bool held)
+{
+    if (held) {
+        xSemaphoreGive(s_car_lock);
+    }
+}
+
 /* Move the car's call to `next` and send the indicators a phone would. With no
  * hands-free link the state is only stored: the car reads it with AT+CIND? when
  * it connects. `number` may be NULL or empty. */
@@ -154,25 +181,30 @@ static void car_set(fake_call_state_t next, bool incoming, const char *number, c
     if (number != NULL) {
         snprintf(digits, sizeof(digits), "%s", number);
     }
+    esp_bd_addr_t peer;
+    bool linked = slc_peer(peer);
+    /* Space indicator changes like a phone does. A burst (+CIEV callsetup, call,
+     * callsetup within 2 ms) left the rig's hands-free unit ignoring calls until
+     * it restarted (btmon, soak 3); a car's stack may be as fragile. */
+    static uint32_t last_ms;
+    if (linked) {
+        uint32_t since = now_ms() - last_ms;
+        if (since < CAR_INDICATOR_GAP_MS) {
+            vTaskDelay(pdMS_TO_TICKS(CAR_INDICATOR_GAP_MS - since));
+        }
+    }
+    bool held = car_lock();
     portENTER_CRITICAL(&s_car_mux);
     fake_call_state_t prev = s_car;
     s_car = next;
     s_car_incoming = incoming;
     memcpy(s_car_number, digits, sizeof(s_car_number));
     portEXIT_CRITICAL(&s_car_mux);
-    esp_bd_addr_t peer;
-    if (!slc_peer(peer)) {
+    if (!linked) {
+        car_unlock(held);
         ESP_LOGW(TAG, "CARCALL %s -> %s (%s): no car link, stored", fake_call_state_name(prev),
                  fake_call_state_name(next), cause);
         return;
-    }
-    /* Space indicator changes like a phone does. A burst (+CIEV callsetup, call,
-     * callsetup within 2 ms) left the rig's hands-free unit ignoring calls until
-     * it restarted (btmon, soak 3); a car's stack may be as fragile. */
-    static uint32_t last_ms;
-    uint32_t since = now_ms() - last_ms;
-    if (since < CAR_INDICATOR_GAP_MS) {
-        vTaskDelay(pdMS_TO_TICKS(CAR_INDICATOR_GAP_MS - since));
     }
     last_ms = now_ms();
     fake_call_ind_t ind = fake_call_indicators(next, incoming);
@@ -181,7 +213,16 @@ static void car_set(fake_call_state_t next, bool incoming, const char *number, c
     esp_hf_call_setup_status_t setup = (esp_hf_call_setup_status_t)ind.callsetup;
     char *shown = digits[0] != '\0' ? digits : NULL;
     esp_err_t error;
-    if (next == FAKE_CALL_IDLE) {
+    if (car_setup_only(prev) && car_setup_only(next)) {
+        /* An outgoing call that is not (yet) answered: send only +CIEV callsetup.
+         * The stack's call API opens SCO for every outgoing call; this bridge drops
+         * that SCO, and when the setup then ended during the SCO teardown the stack
+         * held back +CIEV: 2,0 until the SCO closed, which at times was never (car
+         * left "alerting") or 20 s later (btmon, soak 4: 5 of 25 dials). Once the
+         * call is answered, the call API below takes over (it sends call=1 and
+         * callsetup=0 itself). */
+        error = esp_hf_ag_ciev_report(peer, ESP_HF_IND_TYPE_CALLSETUP, ind.callsetup);
+    } else if (next == FAKE_CALL_IDLE) {
         error = esp_hf_ag_end_call(peer, 0, 0, call, setup, NULL, ESP_HF_CALL_ADDR_TYPE_UNKNOWN);
     } else if (next == FAKE_CALL_DIALING || next == FAKE_CALL_ALERTING) {
         error = esp_hf_ag_out_call(peer, ind.num_active, 0, call, setup, shown,
@@ -191,8 +232,10 @@ static void car_set(fake_call_state_t next, bool incoming, const char *number, c
                                       next == FAKE_CALL_INCOMING ? shown : NULL,
                                       ESP_HF_CALL_ADDR_TYPE_UNKNOWN);
     }
-    ESP_LOGW(TAG, "CARCALL %s -> %s (%s): %s", fake_call_state_name(prev),
-             fake_call_state_name(next), cause, esp_err_to_name(error));
+    car_unlock(held);
+    ESP_LOGW(TAG, "CARCALL %s -> %s (%s): %s%s", fake_call_state_name(prev),
+             fake_call_state_name(next), cause, esp_err_to_name(error),
+             held ? "" : " (unordered: lock timeout)");
 }
 
 /* The car's hands-free link dropped: forget the shown call, so the next
@@ -666,6 +709,7 @@ static void hfp_ag_callback(esp_hf_cb_event_t event, esp_hf_cb_param_t *param)
     }
     case ESP_HF_CIND_RESPONSE_EVT: {
         /* Network present; full signal and battery; the call the car is shown. */
+        bool held = car_lock();
         fake_call_ind_t ind = fake_call_indicators(car_get(NULL), false);
         (void)esp_hf_ag_cind_response(param->cind_rep.remote_addr,
                                       ind.call ? ESP_HF_CALL_STATUS_CALL_IN_PROGRESS
@@ -674,6 +718,7 @@ static void hfp_ag_callback(esp_hf_cb_event_t event, esp_hf_cb_param_t *param)
                                       ESP_HF_NETWORK_STATE_AVAILABLE, 5,
                                       ESP_HF_ROAMING_STATUS_INACTIVE, 5,
                                       ESP_HF_CALL_HELD_STATUS_NONE);
+        car_unlock(held);
         ESP_LOGI(TAG, "CARBTN hfp CIND? (answered call=%d callsetup=%d)", ind.call,
                  ind.callsetup);
         break;
@@ -684,6 +729,7 @@ static void hfp_ag_callback(esp_hf_cb_event_t event, esp_hf_cb_param_t *param)
         break;
     case ESP_HF_CLCC_RESPONSE_EVT: {
         bool incoming = false;
+        bool held = car_lock();
         fake_call_ind_t ind = fake_call_indicators(car_get(&incoming), incoming);
         ESP_LOGI(TAG, "CARBTN hfp CLCC? (calls listed: %d)", ind.clcc_status >= 0);
         if (ind.clcc_status >= 0) {
@@ -702,6 +748,7 @@ static void hfp_ag_callback(esp_hf_cb_event_t event, esp_hf_cb_param_t *param)
         /* index 0 ends the list with OK. */
         (void)esp_hf_ag_clcc_response(param->clcc_rep.remote_addr, 0, 0, 0, 0, 0, NULL,
                                       ESP_HF_CALL_ADDR_TYPE_UNKNOWN);
+        car_unlock(held);
         break;
     }
     case ESP_HF_CNUM_RESPONSE_EVT:
@@ -763,6 +810,9 @@ static void hfp_ag_callback(esp_hf_cb_event_t event, esp_hf_cb_param_t *param)
 esp_err_t output_hfp_ag_init(void)
 {
     atomic_init(&s_slc_up, false);
+    if (s_car_lock == NULL) {
+        s_car_lock = xSemaphoreCreateMutexStatic(&s_car_lock_buf);
+    }
 #if CONFIG_LARKBRIDGE_TEST_IMAGE
     atomic_init(&s_sco_keep, false);
     atomic_init(&s_hold_car, false);
