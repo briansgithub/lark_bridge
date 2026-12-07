@@ -252,6 +252,40 @@ controller** (`r_olm_sync_stop_link`, NULL load; closed library, IDF v6.1-rc1). 
 in 3 tries. Whether the command left the S31 is unknown: the IDF HCI log ring also records SCO
 and wraps within seconds during a call. Next: the phone's btsnoop (needs adb on the 9 Pro).
 
+**Update 2026-12-07: it is the S31's BT controller, not the phone.** The 9 Pro's btsnoop
+(Developer options, full mode, pulled with `adb bugreport`) caught it twice in a no-call voice
+on/off loop (`call phone voice 1` / `voice 0`):
+
+| Phone time | What the phone's HCI log shows |
+|---|---|
+| t | rx AT+BVRA=1, tx OK; the phone sets up eSCO (mSBC) |
+| t+1.1 s | rx AT+BVRA=0, tx OK; the phone sends HCI Disconnect for the eSCO (0x13) |
+| t+1.1 … +31 s | no Disconnection Complete; **no ACL data from the S31 arrives** (its next AT+BVRA=1 never reaches the phone) |
+| t+31 s | eSCO and ACL Disconnection Complete, reason 0x22 (LMP response timeout) |
+
+The S31 logs the eSCO disconnect only at the same 30 s mark. So the phone answers every AT
+command it receives; the S31's controller stops answering on the link while the phone removes
+an eSCO about 1.1 s old, and the phone's LMP timeout drops the link. Last night's panic
+(`r_olm_sync_stop_link`) is the same LMP-timeout path. In both captures the phone's Assistant
+had just stopped and restarted voice recognition (logcat: `stopVoiceRecognition` then
+`startVoiceRecognition` within 20 ms, or `+CME ERROR` before `+BVRA: 1`) as the eSCO was set up.
+
+Rate: 3 hits in the first ~50 no-call voice cycles, then 0 in the next 152 (including an
+interleaved A/B, 0/60 vs 0/60, where the S31 closes the eSCO itself before voice off: S31-side
+removal worked every time, and the phone then answers AT+BVRA=0 with ERROR because the
+assistant has already ended). Calls: 6 cancelled-while-ringing calls followed by voice on/off,
+and 4 S31 reboots mid-call followed by the first hang-up: all clean.
+
+Upstream: the ESP-IDF issue espressif/esp-idf#19575 (open) reports the same 30 s eSCO/ACL
+stall with reason 0x22 on the newest S31 controller library. IDF v6.1 final ships the same
+controller library as v6.1-rc1; v6.1.1 adds "Fixed crash in handling LMP response timeout"
+(the panic), but no listed fix for the stall. Options, in order: (1) move the S31 to IDF
+v6.1.1+ or release/v6.1 for the crash fix; (2) add our btsnoop to #19575 and ask for a debug
+controller library; (3) if the stall shows up in real use, close the eSCO from the S31 before
+forwarding a voice-off and answer the car OK itself. Test-image command for this: `call phone
+sco 0|1`. Tooling: `phase0/phone_adb.py` (finds the 9 Pro's moving wireless-debug port, streams
+logcat), `phase0/snoop_at.py` (AT and SCO/ACL timeline from a bugreport).
+
 **Rig: HCI UART corruption.** The rig Pi 3's Bluetooth runs on its PL011 UART at 921600. For
 much of the night its kernel logged tens to hundreds of "Frame reassembly failed",
 "SCO/ACL packet for unknown connection handle" and "Received unexpected HCI Event" per second.

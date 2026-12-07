@@ -610,6 +610,18 @@ bool s31_bt_call_test(const char *target, const char *verb, const char *arg)
     if (strcmp(target, "phone") != 0 || verb == NULL) {
         return false;
     }
+    if (strcmp(verb, "sco") == 0) {
+        /* call phone sco 0|1: this side closes/opens call audio (eSCO teardown experiments) */
+        esp_bd_addr_t peer;
+        if (!upstream_snapshot(peer)) {
+            ESP_LOGW(TAG, "TEST: sco: no phone");
+            return false;
+        }
+        bool open = arg != NULL && strcmp(arg, "1") == 0;
+        esp_err_t result = open ? esp_hf_client_connect_audio(peer) : esp_hf_client_disconnect_audio(peer);
+        ESP_LOGW(TAG, "TEST: sco %s -> %s", open ? "open" : "close", esp_err_to_name(result));
+        return result == ESP_OK;
+    }
     bridge_call_command_t command = {.id = next_id++};
     const char *a = arg != NULL ? arg : "";
     if (strcmp(verb, "answer") == 0) {
