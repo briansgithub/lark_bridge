@@ -67,7 +67,8 @@ fake_call_state_t fake_call_from_phone(bool phone_up, int call, int callsetup, b
  * car's call has just become active (became_active), a callsetup still non-zero
  * belongs to that call (a phone reports call=1 before callsetup=0 when a call is
  * answered), not to a second one: it is hidden (*stale) until the phone reports
- * callsetup=0. Only a callsetup that rises after that is a second call. */
+ * callsetup=0. Only an outgoing callsetup (2, 3) that rises after that is shown as a
+ * second call: a waiting incoming call (1) is never shown (no three-way calling). */
 int fake_call_second_setup(bool became_active, int callsetup, bool *stale);
 
 #endif

@@ -245,6 +245,16 @@ so the car's hang-up went to call2 and failed. The 32UE now ignores a callsetup 
 the call that just became active until the phone clears it (`fake_call_second_setup`,
 host-tested); only a callsetup that rises after that is a second call. Case D still passes.
 
+| 16 call waiting: a call comes in during the car's active call, its caller gives up, the car hangs up | **Failed, fixed** (below); pass after: the car keeps one active call, its hang-up ends it in 2.6 s |
+
+**Fixed (12-07): a waiting call is not shown to the car.** The overlay showed the phone's
+waiting call (callsetup=1 during an active call) as "waiting" on the car. When the caller gave
+up, the 32UE sent callsetup=0 and AT+CLCC listed one call, but PipeWire kept call2 "waiting"
+(even after the call ended; only a PipeWire restart cleared it), and the car's hang-up went to
+it. This AG offers no three-way calling, so the car could not answer or hold it anyway: the
+32UE now hides a waiting call (only a second outgoing call, callsetup 2/3, is shown, for case
+D). The phone still plays its own call-waiting tone in the call audio.
+
 **Fixed (b4a20f3): second call.** When the car dialled during an active call, the 9 Pro held
 the first call and set up a second (call=1, callsetup=3, callheld=2). The 32UE kept the car on
 one active call and sent nothing, so the car's second call stayed "dialing" forever. The 32UE

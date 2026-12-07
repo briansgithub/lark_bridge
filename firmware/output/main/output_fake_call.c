@@ -120,7 +120,10 @@ int fake_call_second_setup(bool became_active, int callsetup, bool *stale)
     if (callsetup == 0) {
         *stale = false;
     }
-    return *stale ? 0 : callsetup;
+    /* A waiting incoming call (1) stays hidden: this AG offers no three-way calling,
+     * so the car cannot answer or hold it, and PipeWire keeps a "waiting" call after
+     * callsetup=0 and an AT+CLCC without it (case 16, 9 Pro). */
+    return (*stale || callsetup == 1) ? 0 : callsetup;
 }
 
 const char *fake_call_state_name(fake_call_state_t state)

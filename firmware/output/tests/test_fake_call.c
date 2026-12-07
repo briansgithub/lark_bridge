@@ -113,7 +113,9 @@ static void test_answered_call_setup_is_not_a_second_call(void)
     CHECK(fake_call_second_setup(true, 1, &stale) == 0 && stale);  /* call=1, setup=1 */
     CHECK(fake_call_second_setup(false, 1, &stale) == 0 && stale); /* repeated snapshot */
     CHECK(fake_call_second_setup(false, 0, &stale) == 0 && !stale);
-    CHECK(fake_call_second_setup(false, 1, &stale) == 1);          /* a real waiting call */
+    /* case 16: a real waiting call stays hidden too (no three-way calling; PipeWire
+     * would keep it as a phantom "waiting" call) */
+    CHECK(fake_call_second_setup(false, 1, &stale) == 0 && !stale);
     CHECK(fake_call_second_setup(false, 0, &stale) == 0);
     stale = false; /* an outgoing call answered: alerting (3) left over */
     CHECK(fake_call_second_setup(true, 3, &stale) == 0 && stale);
