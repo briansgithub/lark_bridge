@@ -255,6 +255,16 @@ it. This AG offers no three-way calling, so the car could not answer or hold it 
 32UE now hides a waiting call (only a second outgoing call, callsetup 2/3, is shown, for case
 D). The phone still plays its own call-waiting tone in the call audio.
 
+| 17 Discord voice call (both phones join one voice channel; 9 Pro on the car) | Pass, with a limit (below). The 9 Pro shows Discord to hands-free as a call (call=1) and opens SCO; the car shows it and gets the audio; the car's hang-up ends it in 1.3 s and the car is clear |
+| 18 phone Bluetooth off for ~4 s during the car's active call, then on | Pass. The car shows idle while it is off (the call goes on on the handset); 3 s after Bluetooth is back the car shows one active call again with call audio; the car's hang-up ends it in 2.2 s |
+| 19 music playing (Poweramp, test tone) when a call starts: car dials / incoming call | Pass both. Music on the car before; paused during the call (route HFP); playing on the car again within 5 s of the car's hang-up (route A2DP, level as before) |
+
+**Limit (case 17): Discord stays in the voice channel after the car hangs up.** The car's
+hang-up ends Discord's Telecom call, but Discord itself stays in voice and keeps the phone's
+Bluetooth call route: the 9 Pro shows no call and closes SCO, so the car shows nothing and gets
+no audio while Discord is still connected. Leave the channel on the phone. This is Discord's
+behaviour; the bridge only sees what hands-free reports.
+
 **Fixed (b4a20f3): second call.** When the car dialled during an active call, the 9 Pro held
 the first call and set up a second (call=1, callsetup=3, callheld=2). The 32UE kept the car on
 one active call and sent nothing, so the car's second call stayed "dialing" forever. The 32UE
