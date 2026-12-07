@@ -1,10 +1,9 @@
 #!/usr/bin/env bash
-# bt-pin.sh - pin BlueZ to the ONBOARD controller by address (rig Pi only).
+# bt-pin.sh - pin BlueZ to the fake-car controller by address (rig Pi only).
 #
-# Run at boot by larkbridge-rig-bt-pin.service, after bluetooth.service. The udev rule
-# 70-larkbridge-rig-no-usb-bt.rules already keeps USB controllers (the USB-BT500) from
-# binding; this is the second line: any controller whose address is not RIG_BT_ADDR is
-# powered off and rfkill-blocked, and the unit FAILS if the pinned controller is missing,
+# Run at boot by larkbridge-rig-bt-pin.service, after bluetooth.service. RIG_BT_ADDR is the
+# USB-BT500 (since 2026-12-07). Any other controller (the onboard BCM43438) is powered off
+# and rfkill-blocked, and the unit FAILS if the pinned controller is missing,
 # so selftest.sh and `systemctl --failed` show it instead of the fake car silently using
 # the wrong radio.
 set -euo pipefail
@@ -30,7 +29,7 @@ while [ "$SECONDS" -lt "$deadline" ]; do
   [ -n "$pinned" ] && break
   sleep 1
 done
-[ -n "$pinned" ] || die "onboard controller $ADDR not found (btmgmt info lists: $(bt_controllers | tr '\n' ' '))"
+[ -n "$pinned" ] || die "fake-car controller $ADDR not found (btmgmt info lists: $(bt_controllers | tr '\n' ' '))"
 
 while read -r idx addr; do
   [ "$idx" = "$pinned" ] && continue

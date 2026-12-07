@@ -14,7 +14,7 @@ present for most gates. The forward plan is in
      ▼                      ▼                     ▼                 ▼                ▼
  ESP32-S31 Type-C      ESP32-DevKitC-32UE    Pixel 7a          Logic analyzer   Rig Pi 3B
  (USB Serial/JTAG)     Micro-B               (ADB + harness)   (taps harness)   (second SD card)
-     │USB-A host                                                                  onboard BT = fake car
+     │USB-A host                                                                  USB-BT500 = fake car
      ├── Lark USB-C receiver  (real mic)        ── or ──   Pico fake Lark ◄─SWD+UART─┤ (A2DP Sink, AVRCP CT)
      │                                                                            USB: C-Media dongle
      ╞══ 6-wire I2S + UART harness ══ 32UE                                         → instrument speaker
@@ -30,8 +30,8 @@ present for most gates. The forward plan is in
 | ESP32-S31-Function-CoreBoard-1, ESP32-DevKitC-32UE, SparkFun 18569 pigtail, one 2.4 GHz antenna lead | Devices under test (DUT) |
 | Hollyland Lark A1 transmitter and USB-C receiver | Real microphone |
 | Google Pixel 7a | Real phone |
-| Raspberry Pi 3B with onboard BCM43438 | Rig Pi: fake car, Pico controller, instrument host |
-| ASUS USB-BT500 | Kept for an optional fake Pixel AG later (plan R4). Leave it unpowered in the rig image until then |
+| Raspberry Pi 3B (onboard BCM43438 off) + USB-BT500 | Rig Pi: fake car, Pico controller, instrument host |
+| ASUS USB-BT500 | The fake car's radio since 2026-12-07 (SCO over HCI for call audio; the onboard UART radio lost HFP lines) |
 | C-Media USB audio dongle (`0d8c:0014`) | Plays near-end speech into the acoustic fixture |
 | Raspberry Pi Pico (RP2040) | Fake Lark (Stage E) |
 | Small speaker used by the Pi loopback rig | Instrument (near-end talker) speaker |
@@ -142,8 +142,9 @@ Installing these needs your approval; some steps need admin.
 ## 5. Rig Pi image (second SD card)
 
 - **OS:** Raspberry Pi OS Lite (64-bit), headless, Ethernet, SSH key authentication only.
-- **Fake car:** BlueZ + PipeWire/WirePlumber with only the `a2dp_sink` role (plus AVRCP CT) on the
-  **onboard** controller, selected by controller address. Keep the USB-BT500 powered off.
+- **Fake car:** BlueZ + PipeWire/WirePlumber with the `a2dp_sink` and `hfp_hf` roles (plus AVRCP CT)
+  on the **USB-BT500**, selected by controller address. The onboard controller is powered off and
+  rfkill-blocked (until 2026-12-07 it was the other way round).
 - **Tools:**
   - `btmon` capture;
   - `alsa-utils` and `sox` for C-Media playback and fake-car recording;

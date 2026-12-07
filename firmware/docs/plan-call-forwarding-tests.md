@@ -334,6 +334,11 @@ Since the rig drops frames on every call cycle, it cannot tell whether the 32UE 
 line: the "lost HFP line" issue above is unproven either way until the rig has a clean
 receiver (a USB Bluetooth dongle) or it is checked in the car.
 
+**Resolved 2026-12-07: the lost lines were the rig's radio.** With the rig's fake car moved to
+the USB-BT500 (btusb, onboard controller blocked; `rig/esp/pi-image`), the same loop ran
+80 of 80 cycles clean, with 0 HCI errors per cycle (`night-9pro/s9_fakeloop_dongle.log`, 32UE
+`output_test_fwdcap`). The 32UE sends every line.
+
 ## CR-V run (2026-12-07, `car-test/car_walk.py`)
 
 Pass A ran in full with fake calls (32UE b1b3f75, S31 a78a343). Pass B (real calls) was blocked:

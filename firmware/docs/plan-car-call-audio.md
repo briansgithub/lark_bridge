@@ -47,6 +47,8 @@ phone <--SCO-- S31 <--UART CALL_AUDIO frames-- 32UE <------------- car SCO <-- c
 
 1. **Rig receiver.** Switch the rig's fake car to the USB-BT500 (btusb, SCO over HCI) so it can
    record SCO and play a car-mic test signal. Also answers the lost-line question.
+   Done 2026-12-07: the rig pins the USB-BT500 (`rig/esp/pi-image`, `hfp_hf` role); the car-call
+   loop ran 80/80 clean, so the lost lines were the rig's onboard radio.
 2. **Downlink.** In a forwarded call, the 32UE keeps the car SCO open and plays the far end on it.
    - Bench: the rig records the phone's audio from SCO (level, no gaps).
    - Car: no "Handset Mode"; the far end on the speakers.
