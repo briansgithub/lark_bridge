@@ -440,7 +440,8 @@ static void retry_pending(uint32_t current_ms) {
 static void send_hello(void) {
     const uint16_t capabilities = (uint16_t)(BRIDGE_CAP_A2DP_SOURCE | BRIDGE_CAP_AVRCP_TARGET |
                                              BRIDGE_CAP_I2S_RX | BRIDGE_CAP_FAIL_CLOSED |
-                                             BRIDGE_CAP_MEDIA_META | BRIDGE_CAP_CALL_CONTROL);
+                                             BRIDGE_CAP_MEDIA_META | BRIDGE_CAP_CALL_CONTROL |
+                                             (output_hfp_ag_call_fwd() ? BRIDGE_CAP_CALL_FWD : 0U));
     tx_request_t request = {
         .type = BRIDGE_MESSAGE_HELLO,
         .payload_length = BRIDGE_HELLO_PAYLOAD_SIZE,

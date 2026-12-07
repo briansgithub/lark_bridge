@@ -4,6 +4,7 @@
  * connected (docs/plan-adaptive-profiles.md). Pure logic, no IDF: host-tested.
  *
  *   car + live mic -> A2DP + HFP (headset)
+ *   car + call fwd -> A2DP + HFP (the car runs calls; the mic does not matter)
  *   car only       -> A2DP (speaker; calls stay on the phone)
  *   no car         -> nothing (paired, idle)
  *
@@ -33,6 +34,7 @@ typedef struct {
     bool mic_signal;   /* last Lark window had signal (not digital silence) */
     bool call_active;  /* HFP call/ring/setup state from the phone */
     uint32_t now_ms;
+    bool car_calls;    /* the 32UE forwards car call buttons (call_fwd on) */
 } s31_presence_input_t;
 
 typedef struct {
@@ -45,6 +47,7 @@ typedef struct {
     uint32_t mic_raw_since_ms; /* when mic_raw last changed */
 
     bool in_call;
+    bool car_calls;
     bool grace_active;
     bool rearm_pending;        /* HFP dropped mid-call; waiting for a long live mic */
     bool slow_return;          /* repeated idle mic-loss drops; waiting for a steady mic */
@@ -63,6 +66,7 @@ static inline void s31_presence_init(s31_presence_t *p, uint32_t now_ms)
     p->mic_raw = false;
     p->mic_raw_since_ms = now_ms;
     p->in_call = false;
+    p->car_calls = false;
     p->grace_active = false;
     p->rearm_pending = false;
     p->slow_return = false;
@@ -126,11 +130,12 @@ static inline uint32_t s31_presence_update(s31_presence_t *p, const s31_presence
     s31_presence_profiles_t before = p->wanted;
 
     s31_presence_debounce(p, in);
+    p->car_calls = in->car_calls;
 
     s31_presence_profiles_t base = S31_PRESENCE_NONE;
     if (p->car_present) {
-        base = p->mic_live && !p->rearm_pending && !p->slow_return ? S31_PRESENCE_A2DP_HFP
-                                                                   : S31_PRESENCE_A2DP;
+        bool headset = p->mic_live && !p->rearm_pending && !p->slow_return;
+        base = headset || in->car_calls ? S31_PRESENCE_A2DP_HFP : S31_PRESENCE_A2DP;
     }
 
     if (in->call_active) {
@@ -141,7 +146,14 @@ static inline uint32_t s31_presence_update(s31_presence_t *p, const s31_presence
             p->wanted = base == S31_PRESENCE_A2DP_HFP ? S31_PRESENCE_A2DP : base;
         } else {
             uint32_t lost = p->mic_raw ? 0U : s31_presence_elapsed(p->mic_raw_since_ms, in->now_ms);
-            if (p->mic_raw) {
+            if (in->car_calls) {
+                /* The car runs the call (its own mic when the Lark is off): a lost mic
+                 * never moves the call to the phone. */
+                if (p->grace_active) {
+                    p->grace_active = false;
+                    events |= S31_PRESENCE_EV_GRACE_CANCEL;
+                }
+            } else if (p->mic_raw) {
                 if (p->grace_active) {
                     p->grace_active = false;
                     events |= S31_PRESENCE_EV_GRACE_CANCEL;
@@ -165,7 +177,8 @@ static inline uint32_t s31_presence_update(s31_presence_t *p, const s31_presence
             p->grace_active = false;
             events |= S31_PRESENCE_EV_GRACE_CANCEL;
         }
-        if (before == S31_PRESENCE_A2DP_HFP && base == S31_PRESENCE_A2DP && !p->mic_live) {
+        if (before == S31_PRESENCE_A2DP_HFP && base == S31_PRESENCE_A2DP && !p->mic_live &&
+            !in->car_calls) {
             /* Headset dropped for mic loss outside a call. A second such drop
              * soon after the first means a flaky mic: slow the next return. */
             if (p->idle_dropped && s31_presence_elapsed(p->idle_drop_ms, in->now_ms) <

@@ -11,6 +11,7 @@ typedef struct {
     bool mic_live;
     bool mic_signal;
     bool in_call;
+    bool car_calls; /* the 32UE forwards car call buttons */
     bool rearm_pending;
     bool slow_return;
     s31_presence_profiles_t wanted;
