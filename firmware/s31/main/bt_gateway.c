@@ -30,9 +30,18 @@
 #include "s31_peer_store.h"
 #include "reconnect_timer.h"
 #include "s31_config.h"
+#include "hfp_sco_fix.h"
 
 static const char *TAG = "s31_bt";
 static atomic_bool s_hfp_audio_connected;
+/* HFP SCO data path since boot: packets from the phone, uplink requests from the
+ * stack, and the last length of each (an uplink length of 0 means the stack
+ * never asks us for audio). */
+static atomic_uint s_sco_in_n;
+static atomic_uint s_sco_in_len;
+static atomic_uint s_sco_out_n;
+static atomic_uint s_sco_out_len;
+static atomic_bool s_sco_fix_asked; /* per SCO link: uplink size fix requested */
 #if CONFIG_LARKBRIDGE_TEST_IMAGE
 /* Phase 0 probe: keep HFP down (refuse phone-initiated SLCs) to watch Android. */
 static atomic_bool s_test_hfp_hold;
@@ -664,6 +673,8 @@ static void update_call_route(void)
 
 static void hfp_incoming_data_callback(const uint8_t *data, uint32_t length)
 {
+    atomic_fetch_add_explicit(&s_sco_in_n, 1U, memory_order_relaxed);
+    atomic_store_explicit(&s_sco_in_len, length, memory_order_relaxed);
     s31_audio_router_write_hfp_downlink(data, length);
     /* Incoming SCO packets are the exact link cadence and continue even when
      * the LARK is absent. Always request a matching uplink packet; the router
@@ -675,6 +686,15 @@ static void hfp_incoming_data_callback(const uint8_t *data, uint32_t length)
 
 static uint32_t hfp_outgoing_data_callback(uint8_t *data, uint32_t length)
 {
+    atomic_fetch_add_explicit(&s_sco_out_n, 1U, memory_order_relaxed);
+    atomic_store_explicit(&s_sco_out_len, length, memory_order_relaxed);
+    if (length == 0U && !atomic_exchange_explicit(&s_sco_fix_asked, true, memory_order_acq_rel)) {
+        /* A plain SCO link: the stack does not know the uplink packet size. Use
+         * the size of the phone's packets (HV3 CVSD: 60 bytes of PCM). */
+        uint32_t in_len = atomic_load_explicit(&s_sco_in_len, memory_order_relaxed);
+        s31_hfp_sco_fix_cvsd(in_len != 0U ? in_len : 60U);
+        return 0U;
+    }
     return s31_audio_router_fill_hfp_uplink(data, length);
 }
 
@@ -727,6 +747,7 @@ static void hfp_callback(esp_hf_client_cb_event_t event, esp_hf_client_cb_param_
                                 ? 16000U
                                 : 8000U;
             s31_audio_router_set_hfp_rate(rate);
+            atomic_store_explicit(&s_sco_fix_asked, false, memory_order_release);
             esp_err_t result = esp_hf_client_register_data_callback(
                 hfp_incoming_data_callback, hfp_outgoing_data_callback);
             if (result != ESP_OK) {
@@ -1683,6 +1704,11 @@ void s31_bt_get_status(s31_bt_status_t *status)
     status->a2dp_rx_bytes = (uint32_t)atomic_load_explicit(&s_a2dp_rx_bytes, memory_order_relaxed);
     status->hfp_audio_connected = atomic_load(&s_hfp_audio_connected);
     status->recycles = atomic_load_explicit(&s_bt_recycles, memory_order_relaxed);
+    status->sco_in = atomic_load_explicit(&s_sco_in_n, memory_order_relaxed);
+    status->sco_in_len = atomic_load_explicit(&s_sco_in_len, memory_order_relaxed);
+    status->sco_out = atomic_load_explicit(&s_sco_out_n, memory_order_relaxed);
+    status->sco_out_len = atomic_load_explicit(&s_sco_out_len, memory_order_relaxed);
+    status->sco_fix = s31_hfp_sco_fix_count();
     status->conn_exists = larkbridge_conn_exists_count();
     status->avrcp_connected = atomic_load(&s_avrcp_connected);
     status->hfp_profile_ready = atomic_load(&s_hfp_profile_ready);

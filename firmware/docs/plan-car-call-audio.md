@@ -140,16 +140,53 @@ phone <--SCO-- S31 <--UART CALL_AUDIO frames-- 32UE <------------- car SCO <-- c
 - **Not tested on the bench:** echo with a live Lark and the car mic in one call (the bench
   Lark's transmitter is off). Car run pass D5 covers it.
 
+## 32UE as the car's peripheral (2026-12-07, 32UE `output_test_role5`)
+
+- **Failure:** with the car central, the 32UE's own eSCO setup ends with HCI status 0x1E
+  ("Invalid LMP Parameters", rig btmon). Bluedroid's SCO-only retry stays eSCO because both
+  ends use Secure Connections (`BTM_BothEndsSupportSecureConnections` drops HV packets), so
+  the call audio never opened.
+- **Fix 1, role switch** (`output_bt_role.c`): once the car's hands-free link is up, and before
+  each SCO retry in a forwarded call, the 32UE asks to be central (`BTM_SwitchRole`, run in the
+  Bluedroid task; ESP-IDF has no public API for it).
+- **Fix 2, relaxed eSCO:** if the car refuses, the 32UE asks for eSCO with don't-care latency
+  and retransmission (packet types unchanged). As peripheral that opens; retransmission is the
+  value that matters (`power` fails, `don't care` opens). Back to the stack default when central.
+- **Bench** (`phase0/sco_role.py`, the rig connects so it starts central): rig refusing role
+  switch 3/3, rig accepting 2/2; car SCO open, car mic at the S31 5,600-5,900 and the S31 tone
+  at the rig about 2,600 during a 440 Hz / 1 kHz tone. Before: 0/2.
+- **Telemetry:** 32UE `peers`: `car_role`, `role_req`, `role_ok`, `role_fail`, `role_unsent`,
+  `role_st`, `esco_relax`. S31 `mic`: `car_qmin`/`car_qmax` (queue range per stats line, for
+  tuning the jitter ring). The car capture now polls `peers` every 30 s.
+- **Bench tooling:** the rig's `bluetoothctl connect` used the Pi's blocked onboard radio; the
+  bench now connects through the powered controller's D-Bus object (`callfwd_bench.RIG_CONNECT`).
+
+## Phone link at 8 kHz on a plain SCO link (2026-12-07, S31 `s31_test_sco2`)
+
+- **Failure:** in the car-script dry run the 7a opened its call audio to the S31 as CVSD
+  (8 kHz) on a plain SCO link. The phone's audio arrived (60-byte packets), but Bluedroid's HF
+  client asked the app for 0-byte uplink packets (14,000 requests in 20 s), so the phone heard
+  nothing and the AEC output ring overflowed every 30 ms (396 restarts in one call). Cause: the
+  HF client sizes CVSD uplink packets from the link's eSCO TX packet length, which is 0 on a
+  plain SCO link (IDF v6.1.1, `bta_hf_client_sco_conn_cback`).
+- **Fix** (`s31/main/hfp_sco_fix.c`): on the first 0-byte uplink request of a SCO link, the S31
+  sets the uplink packet size to the size of the phone's packets (in the Bluedroid task) and
+  counts it in `bt.sco_fix`. It acts only in the case that otherwise sends silence.
+- **Not yet seen fixed on a call:** the next call from the 7a used mSBC (16 kHz), so the fix
+  did not trigger (`sco_fix` 0). That call ran the whole path: car mic in the phone's uplink
+  (`up_lvl` about 5,800 during the rig tone), no AEC overflow. A car run that gets a plain SCO
+  phone link shows `sco_fix` 1 and a non-zero `sco_out_len`.
+- **Telemetry:** S31 `bt`: `sco_in`/`sco_in_len` (packets from the phone, last length),
+  `sco_out`/`sco_out_len` (uplink requests, last length asked for), `sco_fix`.
+- **Car-mic queue on the bench** (16 kHz call): 480-960 samples (30-60 ms) steady against the
+  40 ms start; one underrun when the rig's tone stream started (dip to 120). No change to the
+  ring sizes until the car log's `car_qmin`/`car_qmax` show the real link.
+
 ## Open points
 
-- **32UE as peripheral:** if a car takes the central role, the 32UE's SCO setup may fail as it
-  does with the rig's dongle. Candidates: request the central role on the car link, or ask the
-  stack for SCO-only (HV3) when eSCO fails. Reproduce on the rig with `hcitool sr <32UE> slave`
-  (needs RSWITCH back on: `hciconfig hci1 lp rswitch,hold,sniff`).
-- **Rig role after reconnects:** the rig sometimes ends up central after a reconnect (Bluedroid
-  logs `bta_av_link_role_ok role:1`), and the 32UE's SCO then fails. On the bench:
-  `sudo hcitool -i hci1 sr 88:F1:55:29:E5:42 slave`. A real car that takes central would hit the
-  same failure, so the point above needs a fix before shipping.
+- **Car without role switch and without the relaxed eSCO:** not seen yet. A car that refuses
+  the role switch AND rejects the don't-care eSCO request would still get no call audio. The
+  32UE logs `CARROLE` lines and `peers` shows `car_role`, so a car run shows which case it is.
 - **Rig car mic:** PipeWire's SCO output loops the received far end back, so the bench feeds a
   WAV tone (`rig_sco.play_tone`) as the car mic.
 

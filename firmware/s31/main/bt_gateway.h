@@ -38,6 +38,11 @@ typedef struct {
     uint32_t a2dp_rx_bytes;   /* decoded PCM bytes since boot; wraps */
     bool hfp_audio_connected;
     uint32_t recycles;     /* local stack recycles since boot */
+    uint32_t sco_in;       /* HFP SCO packets from the phone since boot */
+    uint32_t sco_in_len;   /* length of the last one */
+    uint32_t sco_out;      /* uplink requests from the stack since boot */
+    uint32_t sco_out_len;  /* length asked for by the last one */
+    uint32_t sco_fix;      /* CVSD plain-SCO links whose uplink size was fixed */
     uint32_t conn_exists;  /* pages that failed with HCI 0x0b since boot */
     bool avrcp_connected;
     bool hfp_profile_ready;
