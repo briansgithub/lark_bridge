@@ -15,6 +15,7 @@
 #include "freertos/task.h"
 #include "output_audio.h"
 #include "output_avrcp_meta.h"
+#include "output_call_audio.h"
 #include "output_control.h"
 #include "output_hfp_ag.h"
 #include "output_peer_store.h"
@@ -149,6 +150,10 @@ static uint8_t s_media_ack_timeout_count;
 static uint32_t s_next_action_ms;
 static uint32_t s_connect_deadline_ms;
 static uint32_t s_next_media_attempt_ms;
+/* One A2DP suspend request per car call link (SCO): in a forwarded call the call
+ * audio goes on the call link, and streaming the same audio over A2DP as well
+ * overloads CPU 0 (SBC encoding next to SCO over HCI). */
+static bool s_sco_suspend_sent;
 static uint32_t s_media_ack_deadline_ms;
 static uint32_t s_qualification_deadline_ms;
 
@@ -1377,7 +1382,10 @@ static void handle_bt_event(const bt_event_t *event, uint32_t current_ms) {
         }
         atomic_store_explicit(&s_audio_streaming, false, memory_order_release);
         s_media_ack_pending = false;
-        output_control_invalidate_local_audio();
+        if (output_call_audio_rate() == 0U) {
+            /* With the car's call link open, audio keeps flowing there. */
+            output_control_invalidate_local_audio();
+        }
         s_next_media_attempt_ms = current_ms + MEDIA_RETRY_MS;
         break;
     case BT_EVENT_SINK_CAPABILITIES:
@@ -1495,6 +1503,9 @@ static void bluetooth_worker(void *context) {
             handle_bt_event(&event, now_ms());
         }
         current_ms = now_ms();
+        if (output_call_audio_rate() == 0U) {
+            s_sco_suspend_sent = false;
+        }
         if (!cod_reapplied && (int32_t)(current_ms - cod_reapply_ms) >= 0) {
             cod_reapplied = true;
             apply_class_of_device("after A2DP registration");
@@ -1593,6 +1604,12 @@ static void bluetooth_worker(void *context) {
                    (!s_format_ready || !saved_peer_matches(s_active_peer)) &&
                    (int32_t)(current_ms - s_qualification_deadline_ms) >= 0) {
             recycle_active_connection("output peer did not qualify before timeout");
+        } else if (s_state == BT_STATE_CONNECTED && !s_media_ack_pending && !s_sco_suspend_sent &&
+                   atomic_load_explicit(&s_audio_streaming, memory_order_acquire) &&
+                   output_call_audio_rate() != 0U) {
+            s_sco_suspend_sent = true;
+            ESP_LOGI(TAG, "CARSCO open: A2DP suspend requested (%s)",
+                     request_media_control(ESP_A2D_MEDIA_CTRL_SUSPEND) ? "sent" : "not sent");
         } else if (s_state == BT_STATE_CONNECTED && s_media_ack_pending &&
                    (int32_t)(current_ms - s_media_ack_deadline_ms) >= 0) {
             s_media_ack_pending = false;
@@ -1607,7 +1624,10 @@ static void bluetooth_worker(void *context) {
             }
         } else if (s_state == BT_STATE_CONNECTED && s_format_ready &&
                    !atomic_load_explicit(&s_audio_streaming, memory_order_acquire) &&
+                   output_call_audio_rate() == 0U &&
                    (int32_t)(current_ms - s_next_media_attempt_ms) >= 0) {
+            /* Not while the car's call link is open: the car suspends music for a
+             * call, and restarting it would load the CPU and fight the car. */
             if (!request_media_control(ESP_A2D_MEDIA_CTRL_CHECK_SRC_RDY)) {
                 s_next_media_attempt_ms = current_ms + MEDIA_RETRY_MS;
             } else {

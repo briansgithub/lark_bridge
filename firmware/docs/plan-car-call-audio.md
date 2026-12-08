@@ -182,6 +182,26 @@ phone <--SCO-- S31 <--UART CALL_AUDIO frames-- 32UE <------------- car SCO <-- c
   40 ms start; one underrun when the rig's tone stream started (dip to 120). No change to the
   ring sizes until the car log's `car_qmin`/`car_qmax` show the real link.
 
+## Music suspended for the call (2026-12-07, 32UE `output_test_callready2`, Pixel 9 Pro)
+
+- **Failure:** when a forwarded call went active, the car (rig) suspended A2DP. The 32UE then
+  reported "audio not ready" until A2DP restarted (1 s to 7.7 s). Meanwhile the S31 sent
+  nothing, so the car heard no far end and the S31's AEC lost its reference and stopped. The
+  Lark could not feed the call, and the uplink fell back to the car mic for about 9 s. The
+  32UE also retried A2DP START every second during the call (after 3 failed media commands it
+  drops the car link). If the car did not suspend, A2DP streaming next to the car SCO starved
+  CPU 0 (task watchdog on the SBC encoder, HCI and controller tasks).
+- **Fix** (`output/main`): the car's open call link counts as the audio path (readiness, the
+  sticky audio block); no A2DP START while it is open; and the 32UE suspends A2DP itself once
+  per call link. A2DP restarts about 0.1 s after the call ends.
+- **Bench, 9 Pro real calls** (`phase0/nine_car.py`, voicemail answers): car dials and phone
+  dials pass with the 32UE central and peripheral. Mute at call start 0.2 s (was 7.7 s), far
+  end on the car at once, mic order Lark -> car mic -> Lark, music back after the call, no
+  task-watchdog warnings in the last runs. Car-mic queue 600-1,240 samples steady.
+- **Seen once in six calls:** the 9 Pro's link to the S31 dropped (ACL reason 0x22, LMP response
+  timeout) while a dial was in flight 2 s after its hands-free link came up. The S31
+  reconnected by itself and the next call worked.
+
 ## Open points
 
 - **Car without role switch and without the relaxed eSCO:** not seen yet. A car that refuses

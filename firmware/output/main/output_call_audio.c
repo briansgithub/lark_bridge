@@ -9,6 +9,8 @@
 #include "esp_hf_ag_api.h"
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
+#include "output_bluetooth.h"
+#include "output_control.h"
 
 static const char *TAG = "output_call_audio";
 
@@ -179,9 +181,18 @@ void output_call_audio_sco(uint32_t rate_hz)
     if (rate != 0U) {
         ESP_LOGI(TAG, "CARSCO open at %u Hz: the far end plays on the car's call link",
                  (unsigned)rate);
+        if (was == 0U) {
+            /* The car's call link is a new audio path to the same car: the S31's
+             * audio flows again even though the car suspended A2DP for the call. */
+            output_control_note_local_audio_started();
+        }
     } else if (was != 0U) {
         ESP_LOGI(TAG, "CARSCO closed (totals: sent %u B, slips %u, car mic %u B)",
                  (unsigned)stats.tx_bytes, (unsigned)stats.slips, (unsigned)stats.rx_bytes);
+        if (!output_bluetooth_audio_streaming()) {
+            /* Back to the A2DP rule: audio waits for the car's next stream start. */
+            output_control_invalidate_local_audio();
+        }
     }
 }
 
