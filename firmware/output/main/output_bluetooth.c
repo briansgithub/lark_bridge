@@ -373,7 +373,7 @@ static bool test_heap_squeeze(bool squeeze) {
 }
 
 bool output_bluetooth_test_fault(const char *kind) {
-    if (strncmp(kind, "call_", 5U) == 0) {
+    if (strncmp(kind, "call_", 5U) == 0 || strncmp(kind, "esco_", 5U) == 0) {
         return output_hfp_ag_test_fault(kind);
     }
     if (strcmp(kind, "heap_squeeze") == 0 || strcmp(kind, "heap_release") == 0) {

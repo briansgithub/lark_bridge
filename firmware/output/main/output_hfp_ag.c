@@ -11,6 +11,7 @@
 #include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "output_bluetooth.h"
+#include "output_bt_role.h"
 #include "output_call_audio.h"
 #include "output_control.h"
 #include "output_fake_call.h"
@@ -67,6 +68,8 @@ static atomic_bool s_sco_up;
 static uint32_t s_sco_try_ms;  /* control task only */
 static uint32_t s_sco_tries;   /* control task only */
 static uint32_t s_sco_drop_ms; /* control task only */
+static uint32_t s_role_asks;   /* control task only: central requests during this call */
+static uint32_t s_role_read_ms; /* control task only */
 static bool s_sco_seen;        /* control task only: SCO was up during this call */
 
 static uint32_t now_ms(void)
@@ -571,8 +574,13 @@ static void sco_tick(uint32_t now)
     esp_bd_addr_t peer;
     bool up = atomic_load_explicit(&s_sco_up, memory_order_acquire);
     bool active = output_hfp_ag_call_fwd() && car_get(NULL) == FAKE_CALL_ACTIVE;
+    if ((uint32_t)(now - s_role_read_ms) >= 2000U && slc_peer(peer)) {
+        s_role_read_ms = now;
+        output_bt_role_refresh(peer);
+    }
     if (!active) {
         s_sco_tries = 0U;
+        s_role_asks = 0U;
         s_sco_seen = false;
         s_sco_try_ms = now;
     } else if (up) {
@@ -580,8 +588,16 @@ static void sco_tick(uint32_t now)
     } else if (!s_sco_seen && s_sco_tries < CAR_SCO_TRIES &&
                (uint32_t)(now - s_sco_try_ms) >= (s_sco_tries == 0U ? 1000U : CAR_SCO_RETRY_MS) &&
                slc_peer(peer)) {
-        s_sco_tries++;
         s_sco_try_ms = now;
+        if (output_bt_role_get() == OUTPUT_BT_ROLE_PERIPHERAL && s_role_asks < 2U) {
+            /* eSCO fails while the 32UE is the car's peripheral: ask for central, open next time. */
+            s_role_asks++;
+            output_bt_role_want_central(peer);
+            ESP_LOGW(TAG, "CARCALL forwarded call without car SCO: 32UE is peripheral, central requested (%u)",
+                     (unsigned)s_role_asks);
+            return;
+        }
+        s_sco_tries++;
         esp_err_t error = esp_hf_ag_audio_connect(peer);
         ESP_LOGW(TAG, "CARCALL forwarded call without car SCO: open requested (%u/%u): %s",
                  (unsigned)s_sco_tries, (unsigned)CAR_SCO_TRIES, esp_err_to_name(error));
@@ -676,6 +692,9 @@ bool output_hfp_ag_test_fault(const char *kind)
         atomic_store(&s_hold_car, kind[5] == 'h');
         ESP_LOGW(TAG, "CARCALL car %s without a phone", kind[5] == 'h' ? "kept" : "released as usual");
         return true;
+    }
+    if (strncmp(kind, "esco_", 5U) == 0) {
+        return output_bt_role_test_esco(kind + 5);
     }
     if (strncmp(kind, "call_", 5U) != 0) {
         return false;
@@ -841,10 +860,13 @@ static void hfp_ag_callback(esp_hf_cb_event_t event, esp_hf_cb_param_t *param)
             portEXIT_CRITICAL(&s_peer_mux);
             atomic_store_explicit(&s_slc_up, true, memory_order_release);
             output_bluetooth_note_hfp_peer(param->conn_stat.remote_bda, true);
+            /* Before any call: the car's call audio (eSCO) only opens with the 32UE central. */
+            output_bt_role_want_central(param->conn_stat.remote_bda);
         } else {
             atomic_store_explicit(&s_slc_up, false, memory_order_release);
             if (state == ESP_HF_CONNECTION_STATE_DISCONNECTED) {
                 output_bluetooth_note_hfp_peer(param->conn_stat.remote_bda, false);
+                output_bt_role_forget();
                 car_forget();
             }
         }

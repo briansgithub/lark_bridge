@@ -27,6 +27,8 @@ typedef struct {
     uint32_t car_underruns;
     uint32_t car_level;
     uint32_t car_queued; /* samples at 16 kHz */
+    uint32_t car_q_min;  /* queue range since the last stats call, samples at 16 kHz (0, 0: not read) */
+    uint32_t car_q_max;
     uint32_t up_level;   /* mean |sample| sent to the phone, last second */
 } s31_mic_stats_t;
 

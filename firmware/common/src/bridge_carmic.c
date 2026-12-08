@@ -1,5 +1,6 @@
 #include "bridge_carmic.h"
 
+#include <stdint.h>
 #include <string.h>
 
 size_t bridge_carmic_encode(uint32_t rate_hz, const int16_t *pcm, size_t samples,
@@ -22,6 +23,7 @@ size_t bridge_carmic_encode(uint32_t rate_hz, const int16_t *pcm, size_t samples
 void bridge_carmic_init(bridge_carmic_t *mic)
 {
     memset(mic, 0, sizeof(*mic));
+    mic->q_min = SIZE_MAX;
 }
 
 void bridge_carmic_flush(bridge_carmic_t *mic)
@@ -88,6 +90,9 @@ bool bridge_carmic_push(bridge_carmic_t *mic, uint16_t sequence, const uint8_t *
         mic->last = v;
         mic->level_n++;
     }
+    if (mic->count > mic->q_max) {
+        mic->q_max = mic->count;
+    }
     if (mic->level_n >= BRIDGE_CARMIC_RATE_HZ) {
         mic->level = (uint32_t)(mic->level_sum / mic->level_n);
         mic->level_sum = 0U;
@@ -114,7 +119,19 @@ bool bridge_carmic_read(bridge_carmic_t *mic, int16_t *out, size_t samples)
         mic->head = (mic->head + 1U) % BRIDGE_CARMIC_RING_SAMPLES;
     }
     mic->count -= samples;
+    if (mic->count < mic->q_min) {
+        mic->q_min = mic->count;
+    }
     return true;
+}
+
+void bridge_carmic_take_depth(bridge_carmic_t *mic, uint32_t *min_samples, uint32_t *max_samples)
+{
+    bool read = mic->q_min != SIZE_MAX;
+    *min_samples = read ? (uint32_t)mic->q_min : 0U;
+    *max_samples = read ? (uint32_t)mic->q_max : 0U;
+    mic->q_min = SIZE_MAX;
+    mic->q_max = 0U;
 }
 
 bool bridge_carmic_active(const bridge_carmic_t *mic, uint32_t now_ms)

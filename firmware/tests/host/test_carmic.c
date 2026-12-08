@@ -144,6 +144,25 @@ static void test_fade(void)
     CHECK(fade.current == BRIDGE_MIC_CAR);
 }
 
+static void test_depth(void)
+{
+    int16_t out[BRIDGE_CARMIC_START_SAMPLES];
+    uint32_t lo = 1U, hi = 1U;
+    bridge_carmic_init(&mic);
+    bridge_carmic_take_depth(&mic, &lo, &hi);
+    CHECK(lo == 0U && hi == 0U); /* nothing read yet */
+    for (uint16_t seq = 0U; seq < 12U; seq++) {
+        push(seq, 16000U, 100, BRIDGE_CARMIC_FRAME_SAMPLES, 0U); /* 720 queued */
+    }
+    CHECK(bridge_carmic_read(&mic, out, 600U));                   /* 120 left */
+    push(12U, 16000U, 100, BRIDGE_CARMIC_FRAME_SAMPLES, 1U);      /* 180 */
+    CHECK(bridge_carmic_read(&mic, out, 100U));                   /* 80 left */
+    bridge_carmic_take_depth(&mic, &lo, &hi);
+    CHECK(lo == 80U && hi == 720U);
+    bridge_carmic_take_depth(&mic, &lo, &hi);
+    CHECK(lo == 0U && hi == 0U); /* a new range starts after each take */
+}
+
 int main(void)
 {
     test_encode();
@@ -152,6 +171,7 @@ int main(void)
     test_loss_and_slip();
     test_level();
     test_fade();
+    test_depth();
     if (failures != 0) {
         fprintf(stderr, "%d check(s) failed\n", failures);
         return 1;

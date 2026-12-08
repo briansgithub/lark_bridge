@@ -603,6 +603,7 @@ void s31_audio_router_get_mic_stats(s31_mic_stats_t *stats)
     stats->car_underruns = s_carmic.underruns;
     stats->car_level = s_carmic.level;
     stats->car_queued = (uint32_t)s_carmic.count;
+    bridge_carmic_take_depth(&s_carmic, &stats->car_q_min, &stats->car_q_max);
     portEXIT_CRITICAL(&s_carmic_mux);
     stats->usb_on = atomic_load_explicit(&s_usb_mic_on, memory_order_acquire);
     stats->source = s_mic_fade.current;

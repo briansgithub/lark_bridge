@@ -54,9 +54,15 @@ typedef struct {
     uint32_t slips;
     uint32_t underruns;
     uint32_t level; /* mean |sample| over the last second */
+    size_t q_min;   /* fewest samples queued after a read since bridge_carmic_take_depth() */
+    size_t q_max;   /* most samples queued after a push since then */
 } bridge_carmic_t;
 
 void bridge_carmic_init(bridge_carmic_t *mic);
+/* Queue depth range (16 kHz samples) since the last call, then start a new range. Jitter
+ * telemetry: min near 0 means the start level is too small, max near the slip level means
+ * bursts or clock drift. Both 0 if nothing was read in between. */
+void bridge_carmic_take_depth(bridge_carmic_t *mic, uint32_t *min_samples, uint32_t *max_samples);
 /* Drop queued audio (call ended); counters and the sequence are kept. */
 void bridge_carmic_flush(bridge_carmic_t *mic);
 /* One CALL_AUDIO packet. False (counted as bad) if the payload is malformed.

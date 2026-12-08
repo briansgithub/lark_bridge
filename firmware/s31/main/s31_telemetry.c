@@ -229,6 +229,8 @@ static void build_stats(bridge_json_t *json, char *buffer, const char *type)
     bridge_json_u32(json, "car_under", mic.car_underruns);
     bridge_json_u32(json, "car_lvl", mic.car_level);
     bridge_json_u32(json, "car_q", mic.car_queued);
+    bridge_json_u32(json, "car_qmin", mic.car_q_min);
+    bridge_json_u32(json, "car_qmax", mic.car_q_max);
     bridge_json_u32(json, "up_lvl", mic.up_level);
     bridge_json_object_end(json);
     bridge_call_state_t call;

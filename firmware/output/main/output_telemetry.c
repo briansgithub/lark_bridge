@@ -23,6 +23,7 @@
 #include "output_audio.h"
 #include "output_avrcp_meta.h"
 #include "output_bluetooth.h"
+#include "output_bt_role.h"
 #include "output_control.h"
 #include "output_hfp_ag.h"
 #include "output_peer_store.h"
@@ -162,6 +163,17 @@ static void add_peer(bridge_json_t *json)
     bridge_json_u32(json, "sco_rx_lvl", sco.rx_level);
     bridge_json_u32(json, "mic_tx", sco.mic_frames);
     bridge_json_u32(json, "mic_drop", sco.mic_drops);
+    output_bt_role_stats_t role;
+    output_bt_role_get_stats(&role);
+    bridge_json_str(json, "car_role", role.role == OUTPUT_BT_ROLE_CENTRAL      ? "central"
+                                      : role.role == OUTPUT_BT_ROLE_PERIPHERAL ? "peripheral"
+                                                                               : "?");
+    bridge_json_u32(json, "role_req", role.requests);
+    bridge_json_u32(json, "role_ok", role.switched);
+    bridge_json_u32(json, "role_fail", role.failed);
+    bridge_json_u32(json, "role_unsent", role.not_sent);
+    bridge_json_u32(json, "role_st", role.last_status);
+    bridge_json_u32(json, "esco_relax", role.esco_relaxed);
     bridge_json_bool(json, "peer_saved", result == ESP_OK && found);
     if (result == ESP_OK && found) {
         char address[18];
