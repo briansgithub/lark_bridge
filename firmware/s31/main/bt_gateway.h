@@ -39,7 +39,7 @@ typedef struct {
     bool hfp_audio_connected;
     uint32_t recycles;     /* local stack recycles since boot */
     uint32_t lmp_to;       /* phone links dropped for an LMP response timeout (0x22) since boot */
-    uint32_t frozen_rst;   /* stack resets for a frozen phone link (no AT answer) since boot */
+    uint32_t frozen_rst;   /* S31 restarts for a frozen phone link since power-on */
     uint32_t sco_in;       /* HFP SCO packets from the phone since boot */
     uint32_t sco_in_len;   /* length of the last one */
     uint32_t sco_out;      /* uplink requests from the stack since boot */

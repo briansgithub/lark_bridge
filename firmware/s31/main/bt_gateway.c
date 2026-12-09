@@ -47,6 +47,22 @@ static atomic_uint s_at_responses;
 static atomic_uint s_call_end_ms;
 static atomic_bool s_at_unanswered;
 static atomic_uint s_frozen_resets;
+/* A frozen link is cleared by restarting the S31 (frozen_link_restart): Bluedroid's own stack
+ * recycle needs the controller to answer and asserted in fixed_pkt_queue_enqueue when it did
+ * not (car 2026-12-09 02:41). .noinit RAM carries the restart count and "music was playing"
+ * across the software reset; a power cycle starts clean. */
+#define S31_FROZEN_PERSIST_MAGIC 0x4C42465AU /* "LBFZ" */
+typedef struct {
+    uint32_t magic;
+    uint32_t restarts;
+    uint32_t resume;
+    uint32_t check;
+} s31_frozen_persist_t;
+static __NOINIT_ATTR s31_frozen_persist_t s_frozen_persist;
+/* Music to resume after a frozen-link restart: set at boot, then the reconnect worker's. */
+static bool s_resume_armed;
+static uint32_t s_resume_armed_ms;
+static uint32_t s_resume_ready_ms;
 #if CONFIG_LARKBRIDGE_TEST_IMAGE
 static atomic_bool s_test_probe_deaf; /* `fault frozen_link`: ignore the phone's answer once */
 #endif
@@ -147,6 +163,46 @@ static void disconn_tracker_restore(void)
                  (int)reason, (unsigned int)saved.strike_count,
                  (unsigned int)S31_BT_INTENTIONAL_DISCONN_LIMIT, (unsigned int)saved.suppressed);
     }
+}
+
+static uint32_t frozen_persist_check(const s31_frozen_persist_t *p)
+{
+    return ~(p->magic ^ (p->restarts * 0x9E3779B1U) ^ (p->resume << 20));
+}
+
+/* Boot: after a frozen-link restart, keep its count and arm the music resume. */
+static void frozen_restart_restore(void)
+{
+    s31_frozen_persist_t saved = s_frozen_persist;
+    bool valid = esp_reset_reason() == ESP_RST_SW && saved.magic == S31_FROZEN_PERSIST_MAGIC &&
+                 saved.check == frozen_persist_check(&saved) && saved.resume <= 2U;
+    uint32_t restarts = valid ? saved.restarts : 0U;
+    atomic_store_explicit(&s_frozen_resets, restarts, memory_order_relaxed);
+    if (valid && saved.resume != 0U) {
+        s_resume_armed = saved.resume == 2U;
+        s_resume_armed_ms = 0U; /* the window counts from boot */
+        s_resume_ready_ms = 0U;
+        ESP_LOGW(TAG, "PHONELINK restarted for a frozen link (%u since power-on)%s",
+                 (unsigned)restarts,
+                 s_resume_armed ? "; Play follows once the phone is back" : "");
+    }
+    s_frozen_persist.magic = S31_FROZEN_PERSIST_MAGIC;
+    s_frozen_persist.restarts = restarts;
+    s_frozen_persist.resume = 0U;
+    s_frozen_persist.check = frozen_persist_check(&s_frozen_persist);
+}
+
+/* Reconnect worker: the controller no longer answers, so restart the S31 (HCI_Reset through
+ * Bluedroid would need it to answer). The phone reconnects about 10 s later. */
+static void frozen_link_restart(bool music_playing)
+{
+    s_frozen_persist.magic = S31_FROZEN_PERSIST_MAGIC;
+    s_frozen_persist.restarts = atomic_load_explicit(&s_frozen_resets, memory_order_relaxed);
+    s_frozen_persist.resume = music_playing ? 2U : 1U;
+    s_frozen_persist.check = frozen_persist_check(&s_frozen_persist);
+    ESP_LOGW(TAG, "PHONELINK restarting the S31 to clear the frozen link");
+    vTaskDelay(pdMS_TO_TICKS(100U)); /* let the log drain */
+    esp_restart();
 }
 
 static bool address_matches(const uint8_t first[ESP_BD_ADDR_LEN],
@@ -1364,13 +1420,9 @@ static void adaptive_profiles_step(bool *hfp_up, bool *hfp_down, bool *a2dp_up, 
 }
 #endif
 
-/* Reconnect worker only: music to resume after a frozen-link reset (frozen_link_check). */
-static bool s_resume_armed;
-static uint32_t s_resume_armed_ms;
-static uint32_t s_resume_ready_ms;
 
 /* Reconnect worker only. Android pauses the music when the S31's Bluetooth goes away, so after
- * a frozen-link reset the phone comes back paused. If it was playing, press Play once the phone
+ * a frozen-link restart the phone comes back paused. If it was playing, press Play once the phone
  * is back with its status settled, unless a call is on or it already plays. */
 static void resume_after_reset_tick(uint32_t current_ms)
 {
@@ -1380,7 +1432,7 @@ static void resume_after_reset_tick(uint32_t current_ms)
     if (current_ms - s_resume_armed_ms > S31_FROZEN_RESUME_WINDOW_MS || s_call_present ||
         s_call_setup) {
         s_resume_armed = false;
-        ESP_LOGI(TAG, "PHONELINK music not resumed after the reset (%s)",
+        ESP_LOGI(TAG, "PHONELINK music not resumed after the restart (%s)",
                  s_call_present || s_call_setup ? "a call is on" : "the phone did not return");
         return;
     }
@@ -1405,13 +1457,13 @@ static void resume_after_reset_tick(uint32_t current_ms)
     }
     s_resume_armed = false;
     if (status == ESP_AVRC_PLAYBACK_PLAYING) {
-        ESP_LOGI(TAG, "PHONELINK music playing again by itself after the reset");
+        ESP_LOGI(TAG, "PHONELINK music playing again by itself after the restart");
         return;
     }
     esp_err_t result = s31_bt_send_avrcp(
         ESP_AVRC_PT_CMD_PLAY, BRIDGE_KEY_TAP,
         0x7e5e0000U | atomic_load_explicit(&s_frozen_resets, memory_order_relaxed));
-    ESP_LOGI(TAG, "PHONELINK pressed Play after the reset (it was playing before): %s",
+    ESP_LOGI(TAG, "PHONELINK pressed Play after the restart (it was playing before): %s",
              esp_err_to_name(result));
 }
 
@@ -1421,8 +1473,8 @@ static void resume_after_reset_tick(uint32_t current_ms)
  * early: call audio still open S31_FROZEN_SCO_AFTER_CALL_MS after the call ended, or a call
  * command (hang up, answer) the phone never answered. Either way the S31 asks the phone for
  * its calls (AT+CLCC); a phone that answers is fine, one that stays silent for
- * S31_FROZEN_PROBE_MS gets the stack reset, and the phone reconnects about 10 s later. */
-static bool frozen_link_check(uint32_t current_ms)
+ * S31_FROZEN_PROBE_MS restarts the S31 (frozen_link_restart), and the phone reconnects. */
+static void frozen_link_check(uint32_t current_ms)
 {
     static bool probing;
     static uint32_t probe_ms;
@@ -1436,12 +1488,12 @@ static bool frozen_link_check(uint32_t current_ms)
     if (!slc_up) {
         probing = false;
         atomic_store_explicit(&s_at_unanswered, false, memory_order_release);
-        return false;
+        return;
     }
     if (!probing) {
         bool unanswered = atomic_exchange_explicit(&s_at_unanswered, false, memory_order_acq_rel);
         if (!audio_after_call && !unanswered) {
-            return false;
+            return;
         }
         portENTER_CRITICAL(&s_call_mux);
         bool command_waiting = s_call_pending;
@@ -1450,11 +1502,11 @@ static bool frozen_link_check(uint32_t current_ms)
             if (unanswered) {
                 atomic_store_explicit(&s_at_unanswered, true, memory_order_release);
             }
-            return false; /* its answer (or timeout) comes first */
+            return; /* its answer (or timeout) comes first */
         }
         probe_responses = atomic_load_explicit(&s_at_responses, memory_order_acquire);
         if (esp_hf_client_query_current_calls() != ESP_OK) {
-            return false;
+            return;
         }
         probing = true;
         probe_ms = current_ms;
@@ -1462,7 +1514,7 @@ static bool frozen_link_check(uint32_t current_ms)
         ESP_LOGW(TAG, "PHONELINK check: %s; asking the phone for its calls",
                  unanswered ? "a call command got no answer"
                             : "call audio still open after the call ended");
-        return false;
+        return;
     }
     bool answered = atomic_load_explicit(&s_at_responses, memory_order_acquire) != probe_responses;
 #if CONFIG_LARKBRIDGE_TEST_IMAGE
@@ -1474,26 +1526,22 @@ static bool frozen_link_check(uint32_t current_ms)
         probing = false;
         ESP_LOGI(TAG, "PHONELINK check: the phone answered in %u ms, link alive",
                  (unsigned)(current_ms - probe_ms));
-        return false;
+        return;
     }
     if (current_ms - probe_ms < S31_FROZEN_PROBE_MS) {
-        return false;
+        return;
     }
     probing = false;
 #if CONFIG_LARKBRIDGE_TEST_IMAGE
     atomic_store_explicit(&s_test_probe_deaf, false, memory_order_release);
 #endif
     portENTER_CRITICAL(&s_meta_mux);
-    s_resume_armed = s_meta.have_play_status && s_meta.play_status == ESP_AVRC_PLAYBACK_PLAYING;
+    bool playing = s_meta.have_play_status && s_meta.play_status == ESP_AVRC_PLAYBACK_PLAYING;
     portEXIT_CRITICAL(&s_meta_mux);
-    s_resume_armed_ms = current_ms;
-    s_resume_ready_ms = 0U;
     atomic_fetch_add_explicit(&s_frozen_resets, 1U, memory_order_relaxed);
-    ESP_LOGW(TAG, "PHONELINK frozen: no answer from the phone in %u ms; resetting the BT stack "
-                  "(%u since boot)",
-             (unsigned)S31_FROZEN_PROBE_MS,
-             atomic_load_explicit(&s_frozen_resets, memory_order_relaxed));
-    return true;
+    ESP_LOGW(TAG, "PHONELINK frozen: no answer from the phone in %u ms (music %s)",
+             (unsigned)S31_FROZEN_PROBE_MS, playing ? "playing" : "not playing");
+    frozen_link_restart(playing);
 }
 
 static void reconnect_worker(void *context)
@@ -1573,9 +1621,7 @@ static void reconnect_worker(void *context)
                      (unsigned int)(conn_exists - conn_exists_before));
             force_recycle = true;
         }
-        if (frozen_link_check(current_ms)) {
-            force_recycle = true;
-        }
+        frozen_link_check(current_ms); /* restarts the S31 on a frozen link */
         if (force_recycle) {
             (void)recycle_bt_stack();
             hfp.pending = false;
@@ -1737,6 +1783,7 @@ esp_err_t s31_bt_gateway_init(void)
     s_call_setup = false;
     s_call_route_active = false;
     disconn_tracker_restore();
+    frozen_restart_restore();
     s31_meta_cache_init(&s_meta);
     atomic_init(&s_meta_active, false);
     esp_bd_addr_t saved_peer = {0};
@@ -1916,7 +1963,7 @@ bool s31_bt_test_fault(const char *kind)
         ESP_LOGW(TAG, "TEST: frozen-link check requested");
         return true;
     } else if (strcmp(kind, "frozen_link") == 0) {
-        /* Same, but the phone's answer is ignored: exercises the reset and reconnect. */
+        /* Same, but the phone's answer is ignored: exercises the restart and reconnect. */
         atomic_store_explicit(&s_test_probe_deaf, true, memory_order_release);
         atomic_store_explicit(&s_at_unanswered, true, memory_order_release);
         ESP_LOGW(TAG, "TEST: frozen phone link simulated (the next check goes unanswered)");
