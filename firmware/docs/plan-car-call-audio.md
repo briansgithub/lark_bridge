@@ -204,6 +204,8 @@ phone <--SCO-- S31 <--UART CALL_AUDIO frames-- 32UE <------------- car SCO <-- c
 
 ## Frozen phone link (S31 controller, car runs 2026-12-08/09)
 
+Full bug report and upstream tracking (espressif/esp-idf#19575): [bug-s31-frozen-phone-link.md](bug-s31-frozen-phone-link.md).
+
 - **Failure:** about 1 call or ring in 10, the S31's controller stops answering LMP while the
   phone sets up call audio (eSCO_link_req at a ring) or removes it (remove_eSCO_link_req after
   the call). Its pending list fills (`OLM_CONN: pend list full`), nothing passes on the link
