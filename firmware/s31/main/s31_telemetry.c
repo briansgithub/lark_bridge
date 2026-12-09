@@ -151,6 +151,7 @@ static void add_bt(bridge_json_t *json, bool with_peer)
     bridge_json_u32(json, "a2dp_bytes", bt.a2dp_rx_bytes);
     bridge_json_bool(json, "hfp_audio", bt.hfp_audio_connected);
     bridge_json_u32(json, "recycles", bt.recycles);
+    bridge_json_u32(json, "lmp_to", bt.lmp_to);
     bridge_json_u32(json, "sco_in", bt.sco_in);
     bridge_json_u32(json, "sco_in_len", bt.sco_in_len);
     bridge_json_u32(json, "sco_out", bt.sco_out);

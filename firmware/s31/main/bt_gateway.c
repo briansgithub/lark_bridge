@@ -37,6 +37,9 @@ static atomic_bool s_hfp_audio_connected;
 /* HFP SCO data path since boot: packets from the phone, uplink requests from the
  * stack, and the last length of each (an uplink length of 0 means the stack
  * never asks us for audio). */
+/* Phone links lost to an LMP response timeout (0x22): the controller stalled in a link
+ * negotiation (seen at in-band ring and call end) and no AT command got through for 30 s. */
+static atomic_uint s_lmp_timeouts;
 static atomic_uint s_sco_in_n;
 static atomic_uint s_sco_in_len;
 static atomic_uint s_sco_out_n;
@@ -271,6 +274,12 @@ static void disconn_on_acl_down(const uint8_t address[ESP_BD_ADDR_LEN], esp_bt_s
                  hci, strikes, (unsigned int)S31_BT_INTENTIONAL_DISCONN_LIMIT);
         break;
     default:
+        if (hci == 0x22U) {
+            atomic_fetch_add_explicit(&s_lmp_timeouts, 1U, memory_order_relaxed);
+            ESP_LOGW(TAG, "PHONELINK frozen: link negotiation timed out (0x22), the phone link "
+                          "carried nothing for 30 s (%u since boot)",
+                     atomic_load_explicit(&s_lmp_timeouts, memory_order_relaxed));
+        }
         ESP_LOGI(TAG, "phone ACL down reason=0x%02x (not an intentional-disconnect strike)", hci);
         break;
     }
@@ -1704,6 +1713,7 @@ void s31_bt_get_status(s31_bt_status_t *status)
     status->a2dp_rx_bytes = (uint32_t)atomic_load_explicit(&s_a2dp_rx_bytes, memory_order_relaxed);
     status->hfp_audio_connected = atomic_load(&s_hfp_audio_connected);
     status->recycles = atomic_load_explicit(&s_bt_recycles, memory_order_relaxed);
+    status->lmp_to = atomic_load_explicit(&s_lmp_timeouts, memory_order_relaxed);
     status->sco_in = atomic_load_explicit(&s_sco_in_n, memory_order_relaxed);
     status->sco_in_len = atomic_load_explicit(&s_sco_in_len, memory_order_relaxed);
     status->sco_out = atomic_load_explicit(&s_sco_out_n, memory_order_relaxed);

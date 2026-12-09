@@ -29,6 +29,11 @@ CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"
 # UART/I2S worker timing is expressed in milliseconds.
 CONFIG_FREERTOS_HZ=1000
 
+# 240 MHz, not the 160 MHz default: in the car (2026-12-08) SBC encoding, the
+# Bluetooth controller and the host stack held CPU0 long enough to trip the task
+# watchdog dozens of times per run (IDLE0 starved, CPU1 idle).
+CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_240=y
+
 # Phone presence toward cars: HFP Audio Gateway (output_hfp_ag.c). SCO over HCI,
 # one synchronous link reserved for a later call-relay phase.
 CONFIG_BT_HFP_ENABLE=y

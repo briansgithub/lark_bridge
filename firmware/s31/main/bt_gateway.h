@@ -38,6 +38,7 @@ typedef struct {
     uint32_t a2dp_rx_bytes;   /* decoded PCM bytes since boot; wraps */
     bool hfp_audio_connected;
     uint32_t recycles;     /* local stack recycles since boot */
+    uint32_t lmp_to;       /* phone links dropped for an LMP response timeout (0x22) since boot */
     uint32_t sco_in;       /* HFP SCO packets from the phone since boot */
     uint32_t sco_in_len;   /* length of the last one */
     uint32_t sco_out;      /* uplink requests from the stack since boot */
