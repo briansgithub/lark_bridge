@@ -30,6 +30,7 @@
 #include "s31_peer_store.h"
 #include "reconnect_timer.h"
 #include "s31_config.h"
+#include "bt_afh.h"
 #include "hfp_sco_fix.h"
 
 static const char *TAG = "s31_bt";
@@ -1283,6 +1284,7 @@ static esp_err_t recycle_bt_stack(void)
         s31_gateway_set_fault(BRIDGE_FAULT_BLUETOOTH);
         return result;
     }
+    s31_bt_afh_assessment_off();
     s31_gateway_set_bt_ready(true);
     ESP_LOGI(TAG, "local BT stack recycle complete");
     return ESP_OK;
@@ -1606,6 +1608,7 @@ esp_err_t s31_bt_gateway_init(void)
     if (result != ESP_OK) return result;
     result = initialize_profiles();
     if (result != ESP_OK) return result;
+    s31_bt_afh_assessment_off();
     if (xTaskCreate(reconnect_worker, "s31_bt_reconnect", 4096U, NULL, 8U, NULL) != pdPASS) {
         return ESP_ERR_NO_MEM;
     }
@@ -1719,6 +1722,7 @@ void s31_bt_get_status(s31_bt_status_t *status)
     status->sco_out = atomic_load_explicit(&s_sco_out_n, memory_order_relaxed);
     status->sco_out_len = atomic_load_explicit(&s_sco_out_len, memory_order_relaxed);
     status->sco_fix = s31_hfp_sco_fix_count();
+    status->afh = (uint32_t)s31_bt_afh_state();
     status->conn_exists = larkbridge_conn_exists_count();
     status->avrcp_connected = atomic_load(&s_avrcp_connected);
     status->hfp_profile_ready = atomic_load(&s_hfp_profile_ready);

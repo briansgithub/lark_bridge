@@ -4,6 +4,7 @@ idf_component_register(
         "aec_gate.c"
         "audio_convert.c"
         "audio_router.c"
+        "bt_afh.c"
         "bt_gateway.c"
         "gateway_state.c"
         "hfp_sco_fix.c"
@@ -32,3 +33,7 @@ idf_component_register(
 idf_component_get_property(bt_dir bt COMPONENT_DIR)
 set_source_files_properties(hfp_sco_fix.c PROPERTIES INCLUDE_DIRECTORIES
     "${bt_dir}/host/bluedroid/common/include;${bt_dir}/host/bluedroid/stack/include;${bt_dir}/common/osi/include;${bt_dir}/common/include;${bt_dir}/host/bluedroid/bta/include;${bt_dir}/host/bluedroid/bta/hf_client/include")
+
+# bt_afh.c sends an HCI command ESP-IDF has no call for, in Bluedroid's own command buffers.
+set_source_files_properties(bt_afh.c PROPERTIES INCLUDE_DIRECTORIES
+    "${bt_dir}/host/bluedroid/common/include;${bt_dir}/host/bluedroid/stack/include;${bt_dir}/host/bluedroid/hci/include;${bt_dir}/common/osi/include;${bt_dir}/common/include")
