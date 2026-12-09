@@ -36,9 +36,15 @@ enum {
     S31_FROZEN_SCO_AFTER_CALL_MS = 3000,
     S31_FROZEN_PROBE_MS = 3000,
     /* After that restart Android pauses the music; Play is pressed once the phone is back
-     * (status settled this long), if it was playing, within the window from boot. */
+     * (status settled this long), if it was playing, within the window from boot (or from the
+     * end of the call, for a restart during one). */
     S31_FROZEN_RESUME_SETTLE_MS = 1500,
     S31_FROZEN_RESUME_WINDOW_MS = 60000,
+    /* Music counts as playing before a call if the phone reported it playing this close to the
+     * call's start (Android pauses it for the ring, and its status may change first). A
+     * restart during a call, or this soon after one ended, resumes that music. */
+    S31_FROZEN_MUSIC_LOOKBACK_MS = 5000,
+    S31_FROZEN_CALL_RECENT_MS = 15000,
     /* L2CAP tries Create_Connection 6 times per page; a full page of 0x0b
      * ("connection exists") with no profile up means an orphaned ACL. */
     S31_BT_CONN_EXISTS_RECYCLE = 6,

@@ -59,8 +59,16 @@ typedef struct {
     uint32_t check;
 } s31_frozen_persist_t;
 static __NOINIT_ATTR s31_frozen_persist_t s_frozen_persist;
+/* What a frozen-link restart resumes (s31_frozen_persist_t.resume). */
+enum {
+    FROZEN_RESUME_NONE = 1U,       /* music was not playing */
+    FROZEN_RESUME_PLAY = 2U,       /* press Play once the phone is back */
+    FROZEN_RESUME_AFTER_CALL = 3U, /* a call was on: press Play once it is over */
+};
 /* Music to resume after a frozen-link restart: set at boot, then the reconnect worker's. */
 static bool s_resume_armed;
+static bool s_resume_after_call;
+static bool s_resume_wait_logged;
 static uint32_t s_resume_armed_ms;
 static uint32_t s_resume_ready_ms;
 #if CONFIG_LARKBRIDGE_TEST_IMAGE
@@ -178,16 +186,22 @@ static void frozen_restart_restore(void)
 {
     s31_frozen_persist_t saved = s_frozen_persist;
     bool valid = esp_reset_reason() == ESP_RST_SW && saved.magic == S31_FROZEN_PERSIST_MAGIC &&
-                 saved.check == frozen_persist_check(&saved) && saved.resume <= 2U;
+                 saved.check == frozen_persist_check(&saved) &&
+                 saved.resume <= FROZEN_RESUME_AFTER_CALL;
     uint32_t restarts = valid ? saved.restarts : 0U;
     atomic_store_explicit(&s_frozen_resets, restarts, memory_order_relaxed);
     if (valid && saved.resume != 0U) {
-        s_resume_armed = saved.resume == 2U;
+        s_resume_armed = saved.resume == FROZEN_RESUME_PLAY ||
+                         saved.resume == FROZEN_RESUME_AFTER_CALL;
+        s_resume_after_call = saved.resume == FROZEN_RESUME_AFTER_CALL;
+        s_resume_wait_logged = false;
         s_resume_armed_ms = 0U; /* the window counts from boot */
         s_resume_ready_ms = 0U;
         ESP_LOGW(TAG, "PHONELINK restarted for a frozen link (%u since power-on)%s",
                  (unsigned)restarts,
-                 s_resume_armed ? "; Play follows once the phone is back" : "");
+                 s_resume_after_call ? "; Play follows once the call is over"
+                 : s_resume_armed    ? "; Play follows once the phone is back"
+                                     : "");
     }
     s_frozen_persist.magic = S31_FROZEN_PERSIST_MAGIC;
     s_frozen_persist.restarts = restarts;
@@ -197,11 +211,11 @@ static void frozen_restart_restore(void)
 
 /* Reconnect worker: the controller no longer answers, so restart the S31 (HCI_Reset through
  * Bluedroid would need it to answer). The phone reconnects about 10 s later. */
-static void frozen_link_restart(bool music_playing)
+static void frozen_link_restart(uint32_t resume)
 {
     s_frozen_persist.magic = S31_FROZEN_PERSIST_MAGIC;
     s_frozen_persist.restarts = atomic_load_explicit(&s_frozen_resets, memory_order_relaxed);
-    s_frozen_persist.resume = music_playing ? 2U : 1U;
+    s_frozen_persist.resume = resume;
     s_frozen_persist.check = frozen_persist_check(&s_frozen_persist);
     ESP_LOGW(TAG, "PHONELINK restarting the S31 to clear the frozen link");
     vTaskDelay(pdMS_TO_TICKS(100U)); /* let the log drain */
@@ -1435,29 +1449,89 @@ static void adaptive_profiles_step(bool *hfp_up, bool *hfp_down, bool *a2dp_up, 
 #endif
 
 
+/* Music around calls (reconnect worker only). Android pauses the music for a call (ring, dial
+ * or talk) and plays it again when the call is over. A frozen-link restart in or just after the
+ * call breaks that: the phone sees the S31 go away and leaves the music paused (bench
+ * 2026-12-09: after a normal reject the music came back in about 3 s, after a restart at the
+ * ring never). So remember whether the music played when the call began. */
+static uint32_t s_music_seen_ms;  /* last tick the phone reported playing outside a call */
+static uint32_t s_call_gone_ms;   /* when the last call went away; 0 while one is on */
+static bool s_call_was_on;
+static bool s_music_before_call;
+
+static void music_call_track(uint32_t current_ms)
+{
+    portENTER_CRITICAL(&s_meta_mux);
+    bool playing = s_meta.have_play_status && s_meta.play_status == ESP_AVRC_PLAYBACK_PLAYING;
+    portEXIT_CRITICAL(&s_meta_mux);
+    bool call_on = s_call_present || s_call_setup;
+    if (call_on && !s_call_was_on) {
+        s_music_before_call = playing || (s_music_seen_ms != 0U &&
+                                          current_ms - s_music_seen_ms <=
+                                              S31_FROZEN_MUSIC_LOOKBACK_MS);
+        s_call_gone_ms = 0U;
+    } else if (!call_on && s_call_was_on) {
+        s_call_gone_ms = current_ms | 1U;
+    }
+    s_call_was_on = call_on;
+    if (playing && !call_on) {
+        s_music_seen_ms = current_ms | 1U;
+    }
+}
+
+/* What the restart should resume: music playing now, or music a current or just-ended call
+ * paused. */
+static uint32_t frozen_resume_choice(uint32_t current_ms, bool playing)
+{
+    bool call_on = s_call_present || s_call_setup;
+    bool call_recent = call_on || (s_call_gone_ms != 0U &&
+                                   current_ms - s_call_gone_ms <= S31_FROZEN_CALL_RECENT_MS);
+    if (call_on && (playing || s_music_before_call)) {
+        return FROZEN_RESUME_AFTER_CALL;
+    }
+    if (playing || (call_recent && s_music_before_call)) {
+        return FROZEN_RESUME_PLAY;
+    }
+    return FROZEN_RESUME_NONE;
+}
+
 /* Reconnect worker only. Android pauses the music when the S31's Bluetooth goes away, so after
  * a frozen-link restart the phone comes back paused. If it was playing, press Play once the phone
- * is back with its status settled, unless a call is on or it already plays. */
+ * is back with its status settled, unless it already plays. A call on the phone cancels it,
+ * unless the restart came during a call: then Play waits for the call to be over. */
 static void resume_after_reset_tick(uint32_t current_ms)
 {
     if (!s_resume_armed) {
         return;
     }
-    if (current_ms - s_resume_armed_ms > S31_FROZEN_RESUME_WINDOW_MS || s_call_present ||
-        s_call_setup) {
+    bool call_on = s_call_present || s_call_setup;
+    if (call_on && s_resume_after_call) {
+        s_resume_armed_ms = current_ms; /* the window restarts when the call is over */
+        s_resume_ready_ms = 0U;
+        if (!s_resume_wait_logged) {
+            s_resume_wait_logged = true;
+            ESP_LOGI(TAG, "PHONELINK the call is still on; Play waits until it is over");
+        }
+        return;
+    }
+    if (current_ms - s_resume_armed_ms > S31_FROZEN_RESUME_WINDOW_MS || call_on) {
         s_resume_armed = false;
         ESP_LOGI(TAG, "PHONELINK music not resumed after the restart (%s)",
-                 s_call_present || s_call_setup ? "a call is on" : "the phone did not return");
+                 call_on ? "a call is on" : "the phone did not return");
         return;
     }
     portENTER_CRITICAL(&s_meta_mux);
     bool have = s_meta.have_play_status;
     uint8_t status = s_meta.play_status;
     portEXIT_CRITICAL(&s_meta_mux);
+    /* After a call, hands-free must be back too: only then is the phone's call state known. */
+    bool calls_known = !s_resume_after_call ||
+                       atomic_load_explicit(&s_hfp_service_state, memory_order_acquire) ==
+                           ESP_HF_CLIENT_CONNECTION_STATE_SLC_CONNECTED;
     bool back = atomic_load_explicit(&s_avrcp_connected, memory_order_acquire) &&
                 atomic_load_explicit(&s_a2dp_connection_state, memory_order_acquire) ==
                     ESP_A2D_CONNECTION_STATE_CONNECTED &&
-                have;
+                have && calls_known;
     if (!back) {
         s_resume_ready_ms = 0U;
         return;
@@ -1477,8 +1551,8 @@ static void resume_after_reset_tick(uint32_t current_ms)
     esp_err_t result = s31_bt_send_avrcp(
         ESP_AVRC_PT_CMD_PLAY, BRIDGE_KEY_TAP,
         0x7e5e0000U | atomic_load_explicit(&s_frozen_resets, memory_order_relaxed));
-    ESP_LOGI(TAG, "PHONELINK pressed Play after the restart (it was playing before): %s",
-             esp_err_to_name(result));
+    ESP_LOGI(TAG, "PHONELINK pressed Play after the restart (it was playing before%s): %s",
+             s_resume_after_call ? " the call" : "", esp_err_to_name(result));
 }
 
 /* Reconnect worker only. The S31's controller can stop answering LMP while the phone sets
@@ -1553,10 +1627,15 @@ static void frozen_link_check(uint32_t current_ms)
     portENTER_CRITICAL(&s_meta_mux);
     bool playing = s_meta.have_play_status && s_meta.play_status == ESP_AVRC_PLAYBACK_PLAYING;
     portEXIT_CRITICAL(&s_meta_mux);
+    uint32_t resume = frozen_resume_choice(current_ms, playing);
     atomic_fetch_add_explicit(&s_frozen_resets, 1U, memory_order_relaxed);
     ESP_LOGW(TAG, "PHONELINK frozen: no answer from the phone in %u ms (music %s)",
-             (unsigned)S31_FROZEN_PROBE_MS, playing ? "playing" : "not playing");
-    frozen_link_restart(playing);
+             (unsigned)S31_FROZEN_PROBE_MS,
+             resume == FROZEN_RESUME_AFTER_CALL ? "paused by the call; Play after it"
+             : playing                          ? "playing"
+             : resume == FROZEN_RESUME_PLAY     ? "paused by the call that just ended"
+                                                : "not playing");
+    frozen_link_restart(resume);
 }
 
 static void reconnect_worker(void *context)
@@ -1636,6 +1715,7 @@ static void reconnect_worker(void *context)
                      (unsigned int)(conn_exists - conn_exists_before));
             force_recycle = true;
         }
+        music_call_track(current_ms);
         frozen_link_check(current_ms); /* restarts the S31 on a frozen link */
         if (force_recycle) {
             (void)recycle_bt_stack();
