@@ -65,6 +65,9 @@ static uint32_t s_resume_armed_ms;
 static uint32_t s_resume_ready_ms;
 #if CONFIG_LARKBRIDGE_TEST_IMAGE
 static atomic_bool s_test_probe_deaf; /* `fault frozen_link`: ignore the phone's answer once */
+/* `fault frozen_calls`: from now until the restart, call commands never reach the phone and
+ * its answers to the check are ignored, as on a link frozen at a ring. */
+static atomic_bool s_test_frozen_calls;
 #endif
 static atomic_uint s_sco_in_n;
 static atomic_uint s_sco_in_len;
@@ -570,30 +573,39 @@ esp_err_t s31_bt_call_command(const bridge_call_command_t *command)
     }
 #endif
     esp_err_t result;
-    switch (command->kind) {
-    case BRIDGE_CALL_CMD_ANSWER:
-        result = esp_hf_client_answer_call();
-        break;
-    case BRIDGE_CALL_CMD_HANGUP:
-        result = esp_hf_client_reject_call();
-        break;
-    case BRIDGE_CALL_CMD_DIAL:
-        result = esp_hf_client_dial(command->arg);
-        break;
-    case BRIDGE_CALL_CMD_REDIAL:
-        result = esp_hf_client_dial(NULL);
-        break;
-    case BRIDGE_CALL_CMD_VOICE_ON:
-        result = esp_hf_client_start_voice_recognition();
-        break;
-    case BRIDGE_CALL_CMD_VOICE_OFF:
-        result = esp_hf_client_stop_voice_recognition();
-        break;
-    case BRIDGE_CALL_CMD_DTMF:
-        result = esp_hf_client_send_dtmf(command->arg[0]);
-        break;
-    default:
-        return ESP_ERR_INVALID_ARG;
+#if CONFIG_LARKBRIDGE_TEST_IMAGE
+    bool swallowed = atomic_load_explicit(&s_test_frozen_calls, memory_order_acquire);
+#else
+    const bool swallowed = false;
+#endif
+    if (swallowed) {
+        result = ESP_OK; /* TEST: as on a frozen link, nothing reaches the phone or answers */
+    } else {
+        switch (command->kind) {
+        case BRIDGE_CALL_CMD_ANSWER:
+            result = esp_hf_client_answer_call();
+            break;
+        case BRIDGE_CALL_CMD_HANGUP:
+            result = esp_hf_client_reject_call();
+            break;
+        case BRIDGE_CALL_CMD_DIAL:
+            result = esp_hf_client_dial(command->arg);
+            break;
+        case BRIDGE_CALL_CMD_REDIAL:
+            result = esp_hf_client_dial(NULL);
+            break;
+        case BRIDGE_CALL_CMD_VOICE_ON:
+            result = esp_hf_client_start_voice_recognition();
+            break;
+        case BRIDGE_CALL_CMD_VOICE_OFF:
+            result = esp_hf_client_stop_voice_recognition();
+            break;
+        case BRIDGE_CALL_CMD_DTMF:
+            result = esp_hf_client_send_dtmf(command->arg[0]);
+            break;
+        default:
+            return ESP_ERR_INVALID_ARG;
+        }
     }
     if (result == ESP_OK) {
         atomic_fetch_add(&s_call_commands, 1U);
@@ -609,8 +621,10 @@ esp_err_t s31_bt_call_command(const bridge_call_command_t *command)
     } else {
         atomic_fetch_add(&s_call_failures, 1U);
     }
-    ESP_LOGI(TAG, "PHONECMD id=%u %s %s -> sent to phone: %s", command->id,
-             bridge_call_cmd_name(command->kind), masked, esp_err_to_name(result));
+    ESP_LOGI(TAG, "PHONECMD id=%u %s %s -> %s: %s", command->id,
+             bridge_call_cmd_name(command->kind), masked,
+             swallowed ? "TEST: swallowed (frozen phone link)" : "sent to phone",
+             esp_err_to_name(result));
     return result == ESP_OK ? ESP_OK : ESP_FAIL;
 }
 
@@ -1518,7 +1532,8 @@ static void frozen_link_check(uint32_t current_ms)
     }
     bool answered = atomic_load_explicit(&s_at_responses, memory_order_acquire) != probe_responses;
 #if CONFIG_LARKBRIDGE_TEST_IMAGE
-    if (atomic_load_explicit(&s_test_probe_deaf, memory_order_acquire)) {
+    if (atomic_load_explicit(&s_test_probe_deaf, memory_order_acquire) ||
+        atomic_load_explicit(&s_test_frozen_calls, memory_order_acquire)) {
         answered = false;
     }
 #endif
@@ -1967,6 +1982,12 @@ bool s31_bt_test_fault(const char *kind)
         atomic_store_explicit(&s_test_probe_deaf, true, memory_order_release);
         atomic_store_explicit(&s_at_unanswered, true, memory_order_release);
         ESP_LOGW(TAG, "TEST: frozen phone link simulated (the next check goes unanswered)");
+        return true;
+    } else if (strcmp(kind, "frozen_calls") == 0) {
+        /* A link frozen at a ring: a wheel hang-up times out, the check goes unanswered, and
+         * the S31 restarts (which clears this). */
+        atomic_store_explicit(&s_test_frozen_calls, true, memory_order_release);
+        ESP_LOGW(TAG, "TEST: phone link frozen for call commands until the restart");
         return true;
     } else if (strcmp(kind, "conn_exists") == 0) {
         /* Same as a full page of 0x0b; recycles only if no profile is really up. */

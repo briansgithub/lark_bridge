@@ -154,6 +154,15 @@ static uint32_t s_next_media_attempt_ms;
  * audio goes on the call link, and streaming the same audio over A2DP as well
  * overloads CPU 0 (SBC encoding next to SCO over HCI). */
 static bool s_sco_suspend_sent;
+/* Music buffers not fed because the car's call link was open (data callback). Until the
+ * car acknowledges the suspend, SBC encoding next to the call audio can starve CPU 0: on
+ * 2026-12-09 the CR-V acknowledged 5.5 s late and BTU_TASK tripped the task watchdog. */
+static atomic_uint s_sco_music_skips;
+/* The media task lowered the BT_APPL log level while skipping (each empty read logs two
+ * underflow warnings per media tick); restored when the call link closes. */
+static atomic_bool s_appl_quiet;
+static esp_log_level_t s_appl_level = ESP_LOG_WARN;
+static uint32_t s_sco_open_seen_ms; /* worker: when it first saw the call link open, 0 = closed */
 static uint32_t s_media_ack_deadline_ms;
 static uint32_t s_qualification_deadline_ms;
 
@@ -341,6 +350,11 @@ static bool avrcp_forwarding_allowed(void)
 /* Astra case 4: drop the next DISCONNECTED / DISCOVERY_STOPPED as a queue overflow would. */
 static atomic_bool s_test_drop_disconnected;
 static atomic_bool s_test_drop_discovery_stopped;
+/* sco_music_keep: feed music during the car's call link as before (A/B for the CPU 0 fix).
+ * late_suspend: send the call-link A2DP suspend 5 s late, as a slow car acknowledges it. */
+static atomic_bool s_test_sco_music_keep;
+static atomic_bool s_test_late_suspend;
+#define TEST_LATE_SUSPEND_MS 5000U
 
 static bool test_drop_event(const bt_event_t *event) {
     atomic_bool *flag = event->type == BT_EVENT_DISCONNECTED ? &s_test_drop_disconnected
@@ -377,12 +391,28 @@ static bool test_heap_squeeze(bool squeeze) {
     return true;
 }
 
+static bool test_suspend_held(uint32_t current_ms) {
+    return atomic_load(&s_test_late_suspend) && s_sco_open_seen_ms != 0U &&
+           (int32_t)(current_ms - s_sco_open_seen_ms) < (int32_t)TEST_LATE_SUSPEND_MS;
+}
+
 bool output_bluetooth_test_fault(const char *kind) {
     if (strncmp(kind, "call_", 5U) == 0 || strncmp(kind, "esco_", 5U) == 0) {
         return output_hfp_ag_test_fault(kind);
     }
     if (strcmp(kind, "heap_squeeze") == 0 || strcmp(kind, "heap_release") == 0) {
         return test_heap_squeeze(kind[5] == 's');
+    }
+    if (strcmp(kind, "sco_music_keep") == 0 || strcmp(kind, "sco_music_drop") == 0) {
+        atomic_store(&s_test_sco_music_keep, kind[10] == 'k');
+        ESP_LOGW(TAG, "TEST: music during the car's call link will be %s",
+                 kind[10] == 'k' ? "fed (old behaviour)" : "held back");
+        return true;
+    }
+    if (strcmp(kind, "late_suspend") == 0 || strcmp(kind, "late_suspend_off") == 0) {
+        atomic_store(&s_test_late_suspend, kind[12] == '\0');
+        ESP_LOGW(TAG, "TEST: call-link A2DP suspend %s", kind[12] == '\0' ? "delayed 5 s" : "immediate");
+        return true;
     }
     if (strcmp(kind, "bt_drop_disc") == 0) {
         atomic_store_explicit(&s_test_drop_disconnected, true, memory_order_release);
@@ -410,6 +440,12 @@ bool output_bluetooth_test_forget(void) {
     }
     bt_event_t event = {.type = BT_EVENT_TEST_FORGET};
     return xQueueSend(s_event_queue, &event, 0U) == pdTRUE;
+}
+#endif
+#if !CONFIG_LARKBRIDGE_TEST_IMAGE
+static bool test_suspend_held(uint32_t current_ms) {
+    (void)current_ms;
+    return false;
 }
 #endif
 
@@ -532,6 +568,18 @@ uint32_t output_bluetooth_heap_guard_pauses(void) {
     return atomic_load_explicit(&s_heap_guard_pauses, memory_order_relaxed);
 }
 
+uint32_t output_bluetooth_sco_music_skips(void) {
+    return atomic_load_explicit(&s_sco_music_skips, memory_order_relaxed);
+}
+
+static void appl_log_restore(void) {
+    if (atomic_exchange(&s_appl_quiet, false)) {
+        esp_log_level_set("BT_APPL", s_appl_level);
+        ESP_LOGI(TAG, "CARSCO: music feed back (%u buffers held back so far)",
+                 (unsigned int)atomic_load(&s_sco_music_skips));
+    }
+}
+
 static int32_t a2dp_data_callback(uint8_t *data, int32_t length) {
     if (length > 0) {
         atomic_store_explicit(&s_last_pull_ms, now_ms(), memory_order_relaxed);
@@ -542,6 +590,26 @@ static int32_t a2dp_data_callback(uint8_t *data, int32_t length) {
     }
     if (data == NULL || length == 0) {
         return 0;
+    }
+    bool keep = false;
+#if CONFIG_LARKBRIDGE_TEST_IMAGE
+    keep = atomic_load(&s_test_sco_music_keep);
+#endif
+    if (output_call_audio_rate() != 0U && !keep) {
+        /* The car's call link is open: no music until the car has suspended A2DP (it mutes
+         * music for the call anyway). An empty read skips the SBC encoding for this tick. */
+        if (!atomic_load(&s_appl_quiet)) {
+            /* Level first, flag last: the worker restores only once the flag is set. */
+            s_appl_level = esp_log_level_get("BT_APPL");
+            esp_log_level_set("BT_APPL", ESP_LOG_ERROR);
+            atomic_store(&s_appl_quiet, true);
+            ESP_LOGI(TAG, "CARSCO open: music feed held back until the car suspends A2DP");
+        }
+        atomic_fetch_add_explicit(&s_sco_music_skips, 1U, memory_order_relaxed);
+        return 0;
+    }
+    if (atomic_load(&s_appl_quiet)) {
+        appl_log_restore();
     }
     bool paused = output_heap_guard_step(
         &s_heap_guard, (uint32_t)heap_caps_get_free_size(MALLOC_CAP_8BIT));
@@ -1505,6 +1573,10 @@ static void bluetooth_worker(void *context) {
         current_ms = now_ms();
         if (output_call_audio_rate() == 0U) {
             s_sco_suspend_sent = false;
+            s_sco_open_seen_ms = 0U;
+            appl_log_restore();
+        } else if (s_sco_open_seen_ms == 0U) {
+            s_sco_open_seen_ms = current_ms | 1U;
         }
         if (!cod_reapplied && (int32_t)(current_ms - cod_reapply_ms) >= 0) {
             cod_reapplied = true;
@@ -1606,7 +1678,7 @@ static void bluetooth_worker(void *context) {
             recycle_active_connection("output peer did not qualify before timeout");
         } else if (s_state == BT_STATE_CONNECTED && !s_media_ack_pending && !s_sco_suspend_sent &&
                    atomic_load_explicit(&s_audio_streaming, memory_order_acquire) &&
-                   output_call_audio_rate() != 0U) {
+                   output_call_audio_rate() != 0U && !test_suspend_held(current_ms)) {
             s_sco_suspend_sent = true;
             ESP_LOGI(TAG, "CARSCO open: A2DP suspend requested (%s)",
                      request_media_control(ESP_A2D_MEDIA_CTRL_SUSPEND) ? "sent" : "not sent");
