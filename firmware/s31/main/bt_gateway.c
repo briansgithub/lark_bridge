@@ -45,6 +45,7 @@ static atomic_uint s_lmp_timeouts;
  * hands-free audio state stayed "shutting", the phone's next two calls never opened call audio
  * on the S31, then AT timeouts). */
 static atomic_bool s_lmp_drop_restart;
+static atomic_bool s_lmp_drop_playing; /* the phone's play status as the link dropped */
 /* Frozen-link watch (frozen_link_check): AT responses from the phone, when the last call
  * ended while its call audio was open (0 = nothing to watch), a call command the phone
  * never answered, and the stack resets it made. */
@@ -123,6 +124,14 @@ static bool s_upstream_bda_valid;
  * link_task, under s_meta_mux. Metadata commands use their own 4-bit labels. */
 static portMUX_TYPE s_meta_mux = portMUX_INITIALIZER_UNLOCKED;
 static s31_meta_cache_t s_meta;
+
+static bool meta_phone_playing(void)
+{
+    portENTER_CRITICAL(&s_meta_mux);
+    bool playing = s_meta.have_play_status && s_meta.play_status == ESP_AVRC_PLAYBACK_PLAYING;
+    portEXIT_CRITICAL(&s_meta_mux);
+    return playing;
+}
 static uint8_t s_meta_label;
 static atomic_bool s_meta_active;
 #define S31_META_ATTR_MASK                                                                    \
@@ -369,6 +378,8 @@ static void disconn_on_acl_down(const uint8_t address[ESP_BD_ADDR_LEN], esp_bt_s
             ESP_LOGW(TAG, "PHONELINK frozen: link negotiation timed out (0x22), the phone link "
                           "carried nothing for 30 s (%u since boot)",
                      atomic_load_explicit(&s_lmp_timeouts, memory_order_relaxed));
+            /* AVRCP clears the play status just after this, so take it now. */
+            atomic_store_explicit(&s_lmp_drop_playing, meta_phone_playing(), memory_order_relaxed);
             atomic_store_explicit(&s_lmp_drop_restart, true, memory_order_release);
         }
         ESP_LOGI(TAG, "phone ACL down reason=0x%02x (not an intentional-disconnect strike)", hci);
@@ -1668,23 +1679,25 @@ static void frozen_link_check(uint32_t current_ms)
 }
 
 /* Reconnect worker only: after a 0x22 drop, start from a clean stack. The phone was away for
- * 30 s either way, and a restart takes about as long as a reconnect. The music status was
- * cleared with AVRCP, so "playing" is the last tick the phone reported it (it kept reporting
- * it through the frozen 30 s). */
+ * 30 s either way, and a restart takes about as long as a reconnect. AVRCP clears the play
+ * status with the link, so "playing" is the status as the link dropped (the cache kept the
+ * last report through the frozen 30 s), or a playing tick of music_call_track just before. */
 static void lmp_drop_restart_check(uint32_t current_ms)
 {
     if (!atomic_exchange_explicit(&s_lmp_drop_restart, false, memory_order_acq_rel)) {
         return;
     }
-    bool playing = s_music_seen_ms != 0U &&
-                   current_ms - s_music_seen_ms <= S31_FROZEN_MUSIC_LOOKBACK_MS;
+    bool at_drop = atomic_load_explicit(&s_lmp_drop_playing, memory_order_relaxed);
+    uint32_t seen_age = s_music_seen_ms != 0U ? current_ms - s_music_seen_ms : UINT32_MAX;
+    bool playing = at_drop || seen_age <= S31_FROZEN_MUSIC_LOOKBACK_MS;
     uint32_t resume = frozen_resume_choice(current_ms, playing);
     atomic_fetch_add_explicit(&s_frozen_resets, 1U, memory_order_relaxed);
     ESP_LOGW(TAG, "PHONELINK frozen: the phone link dropped with 0x22; restarting for a clean "
-                  "stack (music %s)",
+                  "stack (music %s; at drop %d, seen %ld ms ago)",
              resume == FROZEN_RESUME_AFTER_CALL ? "paused by the call; Play after it"
              : resume == FROZEN_RESUME_PLAY     ? "was playing; Play once the phone is back"
-                                                : "not playing");
+                                                : "not playing",
+             (int)at_drop, seen_age == UINT32_MAX ? -1L : (long)seen_age);
     frozen_link_restart(resume);
 }
 
@@ -2116,6 +2129,7 @@ bool s31_bt_test_fault(const char *kind)
         return true;
     } else if (strcmp(kind, "lmp_drop") == 0) {
         /* As if the phone link had just dropped with 0x22: exercises the restart that follows. */
+        atomic_store_explicit(&s_lmp_drop_playing, meta_phone_playing(), memory_order_relaxed);
         atomic_store_explicit(&s_lmp_drop_restart, true, memory_order_release);
         ESP_LOGW(TAG, "TEST: phone link drop with 0x22 simulated");
         return true;
