@@ -35,6 +35,10 @@ enum {
      * makes the S31 ask the phone for its calls; no answer in this long resets the stack. */
     S31_FROZEN_SCO_AFTER_CALL_MS = 3000,
     S31_FROZEN_PROBE_MS = 3000,
+    /* After that reset Android pauses the music; Play is pressed once the phone is back
+     * (status settled this long), if it was playing, within the window. */
+    S31_FROZEN_RESUME_SETTLE_MS = 1500,
+    S31_FROZEN_RESUME_WINDOW_MS = 60000,
     /* L2CAP tries Create_Connection 6 times per page; a full page of 0x0b
      * ("connection exists") with no profile up means an orphaned ACL. */
     S31_BT_CONN_EXISTS_RECYCLE = 6,

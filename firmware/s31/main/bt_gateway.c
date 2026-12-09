@@ -1364,6 +1364,57 @@ static void adaptive_profiles_step(bool *hfp_up, bool *hfp_down, bool *a2dp_up, 
 }
 #endif
 
+/* Reconnect worker only: music to resume after a frozen-link reset (frozen_link_check). */
+static bool s_resume_armed;
+static uint32_t s_resume_armed_ms;
+static uint32_t s_resume_ready_ms;
+
+/* Reconnect worker only. Android pauses the music when the S31's Bluetooth goes away, so after
+ * a frozen-link reset the phone comes back paused. If it was playing, press Play once the phone
+ * is back with its status settled, unless a call is on or it already plays. */
+static void resume_after_reset_tick(uint32_t current_ms)
+{
+    if (!s_resume_armed) {
+        return;
+    }
+    if (current_ms - s_resume_armed_ms > S31_FROZEN_RESUME_WINDOW_MS || s_call_present ||
+        s_call_setup) {
+        s_resume_armed = false;
+        ESP_LOGI(TAG, "PHONELINK music not resumed after the reset (%s)",
+                 s_call_present || s_call_setup ? "a call is on" : "the phone did not return");
+        return;
+    }
+    portENTER_CRITICAL(&s_meta_mux);
+    bool have = s_meta.have_play_status;
+    uint8_t status = s_meta.play_status;
+    portEXIT_CRITICAL(&s_meta_mux);
+    bool back = atomic_load_explicit(&s_avrcp_connected, memory_order_acquire) &&
+                atomic_load_explicit(&s_a2dp_connection_state, memory_order_acquire) ==
+                    ESP_A2D_CONNECTION_STATE_CONNECTED &&
+                have;
+    if (!back) {
+        s_resume_ready_ms = 0U;
+        return;
+    }
+    if (s_resume_ready_ms == 0U) {
+        s_resume_ready_ms = current_ms | 1U;
+        return;
+    }
+    if (current_ms - s_resume_ready_ms < S31_FROZEN_RESUME_SETTLE_MS) {
+        return;
+    }
+    s_resume_armed = false;
+    if (status == ESP_AVRC_PLAYBACK_PLAYING) {
+        ESP_LOGI(TAG, "PHONELINK music playing again by itself after the reset");
+        return;
+    }
+    esp_err_t result = s31_bt_send_avrcp(
+        ESP_AVRC_PT_CMD_PLAY, BRIDGE_KEY_TAP,
+        0x7e5e0000U | atomic_load_explicit(&s_frozen_resets, memory_order_relaxed));
+    ESP_LOGI(TAG, "PHONELINK pressed Play after the reset (it was playing before): %s",
+             esp_err_to_name(result));
+}
+
 /* Reconnect worker only. The S31's controller can stop answering LMP while the phone sets
  * up or removes call audio (car logs 2026-12-08/09): nothing then passes on the phone link
  * for 30 s until it drops with 0x22, and the music stays off for 30-45 s. Two signs show it
@@ -1432,6 +1483,11 @@ static bool frozen_link_check(uint32_t current_ms)
 #if CONFIG_LARKBRIDGE_TEST_IMAGE
     atomic_store_explicit(&s_test_probe_deaf, false, memory_order_release);
 #endif
+    portENTER_CRITICAL(&s_meta_mux);
+    s_resume_armed = s_meta.have_play_status && s_meta.play_status == ESP_AVRC_PLAYBACK_PLAYING;
+    portEXIT_CRITICAL(&s_meta_mux);
+    s_resume_armed_ms = current_ms;
+    s_resume_ready_ms = 0U;
     atomic_fetch_add_explicit(&s_frozen_resets, 1U, memory_order_relaxed);
     ESP_LOGW(TAG, "PHONELINK frozen: no answer from the phone in %u ms; resetting the BT stack "
                   "(%u since boot)",
@@ -1537,6 +1593,7 @@ static void reconnect_worker(void *context)
             vTaskDelay(pdMS_TO_TICKS(250U));
             continue;
         }
+        resume_after_reset_tick(current_ms);
 
         bool reconnect_allowed = disconn_tick_allows_reconnect(current_ms);
         if (!reconnect_allowed) {
