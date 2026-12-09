@@ -202,6 +202,25 @@ phone <--SCO-- S31 <--UART CALL_AUDIO frames-- 32UE <------------- car SCO <-- c
   timeout) while a dial was in flight 2 s after its hands-free link came up. The S31
   reconnected by itself and the next call worked.
 
+### Music held back while the car's call link is open (2026-12-09, 32UE `d6e7c51`)
+
+- **Failure (car, 2026-12-09 03:03, 32UE `3088d1f`):** a task watchdog at the start of call 9.
+  CPU 0's idle task starved while BTU_TASK ran. The car acknowledged the 32UE's A2DP suspend
+  5.5 s late, and until then the 32UE kept encoding SBC music beside the car's call audio.
+- **Bench repro** (`car_auto.py --fault output:late_suspend --fault output:sco_music_keep`: the
+  32UE holds its own suspend back 5 s and keeps feeding music, as before the fix): a task
+  watchdog in 9 of 10 calls, each within 60 ms of the late suspend. Backtrace: the SBC encoder
+  (`sbc_enc_bit_alloc_ste` <- `btc_media_aa_prep_sbc_2_send`, BTC task).
+- **Fix** (`output_bluetooth.c`): while the car's call link is open (`output_call_audio_rate()`
+  is non-zero), the A2DP data callback returns no data. Bluedroid then skips SBC encoding for
+  that tick. It logs two underflow warnings per tick, so `BT_APPL` drops to ERROR until the
+  music feed resumes. Counter: `a2dp.sco_skip` (buffers held back) in the 32UE status.
+- **Bench with the fix** (`--fault output:late_suspend` only, `c0182c7`): 0 watchdogs in 10
+  calls; `sco_skip` 0 -> 1,525; music held back and fed again 9 times each; 115/117 checks
+  (the two misses are the rig's silent car mic, a bench artefact).
+- **Test faults** (test images): `late_suspend`/`late_suspend_off` (hold the 32UE's own suspend
+  5 s after the call link opens), `sco_music_keep`/`sco_music_drop` (the old behaviour).
+
 ## Frozen phone link (S31 controller, car runs 2026-12-08/09)
 
 Full bug report and upstream tracking (espressif/esp-idf#19575): [bug-s31-frozen-phone-link.md](bug-s31-frozen-phone-link.md).
@@ -233,10 +252,43 @@ Full bug report and upstream tracking (espressif/esp-idf#19575): [bug-s31-frozen
   3.6 s, HFP back at 12.6 s, A2DP at 16.1 s, Play pressed at 18.7 s and the phone playing at
   once. From the hang-up that is about 25 s of silence, against 30-45 s, and the music comes
   back by itself.
-- **Not fixed:** a freeze during a ring still loses a hang-up from the wheel. The unanswered
-  command restarts the S31 about 8 s later (5 s command timeout, 3 s probe), and the phone rings
-  on by itself until then (not tested in the car yet). One reconnect after a crash also hit
-  `pend list full` and dropped 30 s later.
+- **Bench, 30 simulated freezes in a row** (2026-12-09, `f4c2d31`, `bench_frozen_loop.py`,
+  `fault frozen_link` with music playing, timed from the fault): restart 3.2-3.8 s (median
+  3.4), hands-free back 11.9 s, A2DP 14.4 s, Play pressed 15.9 s, music flowing 19.9 s
+  (max 20.9 s). 29 of 29 recovered; in the 30th the phone had paused the music just before
+  the fault, so the S31 correctly pressed nothing. In 6 of 30 reconnects the controller
+  logged `pend list full` (peer proc `0x8012`) about 7 s after boot, but none of those links
+  dropped. Once on the ring bench, one did (0x22 at 37 s; see the bug report).
+- **Freeze at a ring, bench** (2026-12-09, `bench_ring_freeze.py`: the 7a calls the 9 Pro, the
+  rig hangs up as the wheel, and the test fault `frozen_calls` swallows the S31's call commands
+  and ignores the probe's answer until the restart): the S31 restarts 9.4-9.7 s after the
+  wheel hang-up (6/6), hands-free is back 7.7-11.2 s later, the car shows the still-ringing
+  call again within 0.6 s, and a second wheel hang-up stops it in 1.5 s. The first hang-up is
+  still lost: the phone rings about 20 s longer than it should. Control (no fault): the
+  hang-up stops the ring in 1.5 s and the music comes back by itself 3.7 s later.
+- **Music after a restart during a call** (`c0182c7`, `f4c2d31`): Android pauses the music
+  for a call and resumes it afterwards, but the restart makes the phone see the S31 go away,
+  so the music stayed paused. The S31 now notes whether the music played when a call began
+  (or up to 5 s before). A restart during that call presses Play once the call is over; one
+  up to 15 s after it ended presses Play once the phone is back. A Play 1.8 s after the call
+  was ignored (3/3; a Play from the car 26 s later worked), so after a call the S31 waits 4 s
+  and presses until the phone reports playing (up to 4 presses, 3 s apart). Bench (`f4c2d31`,
+  ring freeze with YouTube Music playing): 3/3 freezes had the music playing again 1.8-2.4 s
+  after the call ended, one Play press each; the control call, 2.4 s by itself. 39/39 checks.
+  With `c0182c7` (one press about 1.8 s after the call) the music stayed off in 3/3.
+- **Hotspot A/B, bench** (2026-12-09, 14 batches of 10 calls, `car_auto.py` with
+  `hotspot_ab.sh`): an active hotspot client (machine1 sending local UDP to the phone) froze
+  9 of 35 calls; the hotspot on and idle 1 of 50; off 1 of 50 (Fisher p < 0.0001 for client
+  against none). The car always had machine1 on the hotspot (8 of 38). Every bench freeze
+  recovered (restart, one Play press, music back 24-32 s after hang-up). Advice for drivers:
+  don't use the phone's hotspot during calls through LarkBridge.
+- **Restart after a `0x22` drop** (`9d6dc08`, `42cb951`): in one client batch a reconnect
+  froze and dropped with `0x22`, and Bluedroid's hands-free audio state stayed "shutting"; the
+  next calls had no call audio on the S31, then AT timeouts. A `0x22` drop now restarts the
+  S31 like a detected freeze (test fault `lmp_drop`: 5/5 restarts, phone back 11.6 s). The Play
+  after it needs the play status sampled as the link drops (`42cb951`, not yet bench-tested).
+- **Not fixed:** a freeze during a ring still loses the first hang-up from the wheel (see
+  above).
 
 ## Open points
 
