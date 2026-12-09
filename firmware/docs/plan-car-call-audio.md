@@ -202,6 +202,40 @@ phone <--SCO-- S31 <--UART CALL_AUDIO frames-- 32UE <------------- car SCO <-- c
   timeout) while a dial was in flight 2 s after its hands-free link came up. The S31
   reconnected by itself and the next call worked.
 
+## Frozen phone link (S31 controller, car runs 2026-12-08/09)
+
+- **Failure:** about 1 call or ring in 10, the S31's controller stops answering LMP while the
+  phone sets up call audio (eSCO_link_req at a ring) or removes it (remove_eSCO_link_req after
+  the call). Its pending list fills (`OLM_CONN: pend list full`), nothing passes on the link
+  (no AT command, no A2DP) for 30 s, then the link drops with 0x22 and the phone reconnects.
+  After a call the music stays off for 30-45 s.
+- **Signature:** in all six freezes logged, the S31's own AFH report
+  (LMP_channel_classification, TX 7F-11, local procedure 0x000F) was in flight beside the
+  phone's eSCO procedure, and neither finished. This is inside the closed controller library.
+- **Tried, did not help:** turning the controller's AFH channel assessment off
+  (HCI_Write_AFH_Channel_Assessment_Mode, confirmed by read-back; c997cb9, reverted). The next
+  10 calls still froze once with the same report in flight. The S31 offers no vendor command
+  for AFH reporting.
+- **Recovery** (`bt_gateway.c` `frozen_link_check`): call audio still open 3 s after a call
+  ended (a phone closes it within 0.5 s), or a call command the phone never answered, makes the
+  S31 send AT+CLCC. A phone that answers is fine; no answer in 3 s restarts the S31
+  (`esp_restart`). Android pauses the music when the link goes away, so if it was playing the
+  S31 presses Play once A2DP and AVRCP are back (the flag survives the restart in `.noinit`
+  RAM). Status: `bt.frozen_rst` (restarts since power-on). Test faults: `frozen_check` (probe a
+  live phone: answered in about 0.1 s) and `frozen_link` (ignore the answer once).
+- **Why a restart:** the first version recycled Bluedroid in place (HCI_Reset on re-enable).
+  A simulated freeze recovered, but in the car run of 02:40 the three real freezes all crashed:
+  the frozen controller never completed the disconnects, and 5.5 s later BTA's disable timer
+  sent an HCI command into the freed command queue (assert in `fixed_pkt_queue_enqueue`).
+- **Car, simulated freeze** (4100958, `fault frozen_link` while music played): restart at
+  3.6 s, HFP back at 12.6 s, A2DP at 16.1 s, Play pressed at 18.7 s and the phone playing at
+  once. From the hang-up that is about 25 s of silence, against 30-45 s, and the music comes
+  back by itself.
+- **Not fixed:** a freeze during a ring still loses a hang-up from the wheel. The unanswered
+  command restarts the S31 about 8 s later (5 s command timeout, 3 s probe), and the phone rings
+  on by itself until then (not tested in the car yet). One reconnect after a crash also hit
+  `pend list full` and dropped 30 s later.
+
 ## Open points
 
 - **Car without role switch and without the relaxed eSCO:** not seen yet. A car that refuses
