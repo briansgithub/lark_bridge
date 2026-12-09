@@ -71,6 +71,8 @@ static bool s_resume_after_call;
 static bool s_resume_wait_logged;
 static uint32_t s_resume_armed_ms;
 static uint32_t s_resume_ready_ms;
+static uint32_t s_resume_presses;
+static uint32_t s_resume_pressed_ms;
 #if CONFIG_LARKBRIDGE_TEST_IMAGE
 static atomic_bool s_test_probe_deaf; /* `fault frozen_link`: ignore the phone's answer once */
 /* `fault frozen_calls`: from now until the restart, call commands never reach the phone and
@@ -1540,18 +1542,39 @@ static void resume_after_reset_tick(uint32_t current_ms)
         s_resume_ready_ms = current_ms | 1U;
         return;
     }
-    if (current_ms - s_resume_ready_ms < S31_FROZEN_RESUME_SETTLE_MS) {
+    if (current_ms - s_resume_ready_ms < (s_resume_after_call
+                                              ? S31_FROZEN_RESUME_AFTER_CALL_SETTLE_MS
+                                              : S31_FROZEN_RESUME_SETTLE_MS)) {
         return;
     }
-    s_resume_armed = false;
     if (status == ESP_AVRC_PLAYBACK_PLAYING) {
-        ESP_LOGI(TAG, "PHONELINK music playing again by itself after the restart");
+        s_resume_armed = false;
+        if (s_resume_presses == 0U) {
+            ESP_LOGI(TAG, "PHONELINK music playing again by itself after the restart");
+        } else {
+            ESP_LOGI(TAG, "PHONELINK music playing again after %u Play press(es)",
+                     (unsigned)s_resume_presses);
+        }
         return;
     }
-    esp_err_t result = s31_bt_send_avrcp(
-        ESP_AVRC_PT_CMD_PLAY, BRIDGE_KEY_TAP,
-        0x7e5e0000U | atomic_load_explicit(&s_frozen_resets, memory_order_relaxed));
-    ESP_LOGI(TAG, "PHONELINK pressed Play after the restart (it was playing before%s): %s",
+    if (s_resume_presses != 0U && current_ms - s_resume_pressed_ms < S31_FROZEN_RESUME_RETRY_MS) {
+        return;
+    }
+    if (s_resume_presses >= S31_FROZEN_RESUME_PRESSES) {
+        s_resume_armed = false;
+        ESP_LOGW(TAG, "PHONELINK the phone did not start playing after %u Play presses",
+                 (unsigned)s_resume_presses);
+        return;
+    }
+    /* A new origin per press: the same origin would count as a retry of the previous tap. */
+    uint32_t origin = 0x7e5e0000U |
+                      ((atomic_load_explicit(&s_frozen_resets, memory_order_relaxed) & 0xfffU) << 4) |
+                      (s_resume_presses & 0xfU);
+    esp_err_t result = s31_bt_send_avrcp(ESP_AVRC_PT_CMD_PLAY, BRIDGE_KEY_TAP, origin);
+    s_resume_presses++;
+    s_resume_pressed_ms = current_ms | 1U;
+    ESP_LOGI(TAG, "PHONELINK pressed Play after the restart (%u/%u; it was playing before%s): %s",
+             (unsigned)s_resume_presses, (unsigned)S31_FROZEN_RESUME_PRESSES,
              s_resume_after_call ? " the call" : "", esp_err_to_name(result));
 }
 

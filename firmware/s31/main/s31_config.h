@@ -40,6 +40,13 @@ enum {
      * end of the call, for a restart during one). */
     S31_FROZEN_RESUME_SETTLE_MS = 1500,
     S31_FROZEN_RESUME_WINDOW_MS = 60000,
+    /* Right after a call Android ignores Play (bench 2026-12-09: a press 1.8 s after the call
+     * ended did nothing, one 26 s after worked; after a normal reject the phone itself resumed
+     * at 3.7 s). So wait this long after a call, and press again until the phone reports
+     * playing, this many times this far apart. */
+    S31_FROZEN_RESUME_AFTER_CALL_SETTLE_MS = 4000,
+    S31_FROZEN_RESUME_RETRY_MS = 3000,
+    S31_FROZEN_RESUME_PRESSES = 4,
     /* Music counts as playing before a call if the phone reported it playing this close to the
      * call's start (Android pauses it for the ring, and its status may change first). A
      * restart during a call, or this soon after one ended, resumes that music. */
