@@ -30,6 +30,11 @@ enum {
     S31_BT_RECONNECT_STALL_MS = 10000,
     S31_BT_RECONNECT_RECYCLE_STALLS = 2,
     S31_BT_RECONNECT_RECYCLE_COOLDOWN_MS = 30000,
+    /* Frozen phone link (bt_gateway.c, frozen_link_check): call audio still open this long
+     * after a call ended (a phone closes it within 0.5 s), or a call command unanswered,
+     * makes the S31 ask the phone for its calls; no answer in this long resets the stack. */
+    S31_FROZEN_SCO_AFTER_CALL_MS = 3000,
+    S31_FROZEN_PROBE_MS = 3000,
     /* L2CAP tries Create_Connection 6 times per page; a full page of 0x0b
      * ("connection exists") with no profile up means an orphaned ACL. */
     S31_BT_CONN_EXISTS_RECYCLE = 6,

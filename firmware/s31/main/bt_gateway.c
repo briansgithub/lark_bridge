@@ -41,6 +41,16 @@ static atomic_bool s_hfp_audio_connected;
 /* Phone links lost to an LMP response timeout (0x22): the controller stalled in a link
  * negotiation (seen at in-band ring and call end) and no AT command got through for 30 s. */
 static atomic_uint s_lmp_timeouts;
+/* Frozen-link watch (frozen_link_check): AT responses from the phone, when the last call
+ * ended while its call audio was open (0 = nothing to watch), a call command the phone
+ * never answered, and the stack resets it made. */
+static atomic_uint s_at_responses;
+static atomic_uint s_call_end_ms;
+static atomic_bool s_at_unanswered;
+static atomic_uint s_frozen_resets;
+#if CONFIG_LARKBRIDGE_TEST_IMAGE
+static atomic_bool s_test_probe_deaf; /* `fault frozen_link`: ignore the phone's answer once */
+#endif
 static atomic_uint s_sco_in_n;
 static atomic_uint s_sco_in_len;
 static atomic_uint s_sco_out_n;
@@ -576,6 +586,10 @@ bool s31_bt_call_take_result(bridge_call_result_t *result)
     portEXIT_CRITICAL(&s_call_mux);
     if (timed_out) {
         atomic_fetch_add(&s_call_failures, 1U);
+        if (atomic_load_explicit(&s_hfp_service_state, memory_order_acquire) ==
+            ESP_HF_CLIENT_CONNECTION_STATE_SLC_CONNECTED) {
+            atomic_store_explicit(&s_at_unanswered, true, memory_order_release);
+        }
         ESP_LOGW(TAG, "PHONECMD: no AT response from the phone in %u ms",
                  (unsigned)CALL_RESPONSE_TIMEOUT_MS);
     }
@@ -771,15 +785,24 @@ static void hfp_callback(esp_hf_client_cb_event_t event, esp_hf_client_cb_param_
             ESP_LOGI(TAG, "HFP audio connected at %lu Hz", (unsigned long)rate);
         } else if (parameter->audio_stat.state == ESP_HF_CLIENT_AUDIO_STATE_DISCONNECTED) {
             atomic_store(&s_hfp_audio_connected, false);
+            atomic_store_explicit(&s_call_end_ms, 0U, memory_order_release);
             s31_gateway_apply_session_event(BRIDGE_SESSION_EVENT_HFP_DOWN);
             ESP_LOGI(TAG, "HFP audio disconnected");
         }
         break;
-    case ESP_HF_CLIENT_CIND_CALL_EVT:
+    case ESP_HF_CLIENT_CIND_CALL_EVT: {
+        bool was_present = s_call_present;
         s_call_present = parameter->call.status == ESP_HF_CALL_STATUS_CALL_IN_PROGRESS;
+        if (was_present && !s_call_present &&
+            atomic_load_explicit(&s_hfp_audio_connected, memory_order_acquire)) {
+            atomic_store_explicit(&s_call_end_ms, now_ms() | 1U, memory_order_release);
+        } else if (s_call_present) {
+            atomic_store_explicit(&s_call_end_ms, 0U, memory_order_release);
+        }
         update_call_route();
         call_state_set(0, s_call_present ? 1U : 0U, "call");
         break;
+    }
     case ESP_HF_CLIENT_CIND_CALL_SETUP_EVT:
         s_call_setup = parameter->call_setup.status != ESP_HF_CALL_SETUP_STATUS_IDLE;
         update_call_route();
@@ -811,6 +834,7 @@ static void hfp_callback(esp_hf_client_cb_event_t event, esp_hf_client_cb_param_
         ESP_LOGI(TAG, "CALLSTATE ring");
         break;
     case ESP_HF_CLIENT_AT_RESPONSE_EVT:
+        atomic_fetch_add_explicit(&s_at_responses, 1U, memory_order_release);
         call_at_response(parameter->at_response.code, parameter->at_response.cme);
         break;
     case ESP_HF_CLIENT_PROF_STATE_EVT:
@@ -1342,6 +1366,82 @@ static void adaptive_profiles_step(bool *hfp_up, bool *hfp_down, bool *a2dp_up, 
 }
 #endif
 
+/* Reconnect worker only. The S31's controller can stop answering LMP while the phone sets
+ * up or removes call audio (car logs 2026-12-08/09): nothing then passes on the phone link
+ * for 30 s until it drops with 0x22, and the music stays off for 30-45 s. Two signs show it
+ * early: call audio still open S31_FROZEN_SCO_AFTER_CALL_MS after the call ended, or a call
+ * command (hang up, answer) the phone never answered. Either way the S31 asks the phone for
+ * its calls (AT+CLCC); a phone that answers is fine, one that stays silent for
+ * S31_FROZEN_PROBE_MS gets the stack reset, and the phone reconnects about 10 s later. */
+static bool frozen_link_check(uint32_t current_ms)
+{
+    static bool probing;
+    static uint32_t probe_ms;
+    static uint32_t probe_responses;
+    bool slc_up = atomic_load_explicit(&s_hfp_service_state, memory_order_acquire) ==
+                  ESP_HF_CLIENT_CONNECTION_STATE_SLC_CONNECTED;
+    uint32_t ended_ms = atomic_load_explicit(&s_call_end_ms, memory_order_acquire);
+    bool audio_after_call = ended_ms != 0U && !s_call_present && !s_call_setup &&
+                            atomic_load_explicit(&s_hfp_audio_connected, memory_order_acquire) &&
+                            current_ms - ended_ms >= S31_FROZEN_SCO_AFTER_CALL_MS;
+    if (!slc_up) {
+        probing = false;
+        atomic_store_explicit(&s_at_unanswered, false, memory_order_release);
+        return false;
+    }
+    if (!probing) {
+        bool unanswered = atomic_exchange_explicit(&s_at_unanswered, false, memory_order_acq_rel);
+        if (!audio_after_call && !unanswered) {
+            return false;
+        }
+        portENTER_CRITICAL(&s_call_mux);
+        bool command_waiting = s_call_pending;
+        portEXIT_CRITICAL(&s_call_mux);
+        if (command_waiting) {
+            if (unanswered) {
+                atomic_store_explicit(&s_at_unanswered, true, memory_order_release);
+            }
+            return false; /* its answer (or timeout) comes first */
+        }
+        probe_responses = atomic_load_explicit(&s_at_responses, memory_order_acquire);
+        if (esp_hf_client_query_current_calls() != ESP_OK) {
+            return false;
+        }
+        probing = true;
+        probe_ms = current_ms;
+        atomic_store_explicit(&s_call_end_ms, 0U, memory_order_release);
+        ESP_LOGW(TAG, "PHONELINK check: %s; asking the phone for its calls",
+                 unanswered ? "a call command got no answer"
+                            : "call audio still open after the call ended");
+        return false;
+    }
+    bool answered = atomic_load_explicit(&s_at_responses, memory_order_acquire) != probe_responses;
+#if CONFIG_LARKBRIDGE_TEST_IMAGE
+    if (atomic_load_explicit(&s_test_probe_deaf, memory_order_acquire)) {
+        answered = false;
+    }
+#endif
+    if (answered) {
+        probing = false;
+        ESP_LOGI(TAG, "PHONELINK check: the phone answered in %u ms, link alive",
+                 (unsigned)(current_ms - probe_ms));
+        return false;
+    }
+    if (current_ms - probe_ms < S31_FROZEN_PROBE_MS) {
+        return false;
+    }
+    probing = false;
+#if CONFIG_LARKBRIDGE_TEST_IMAGE
+    atomic_store_explicit(&s_test_probe_deaf, false, memory_order_release);
+#endif
+    atomic_fetch_add_explicit(&s_frozen_resets, 1U, memory_order_relaxed);
+    ESP_LOGW(TAG, "PHONELINK frozen: no answer from the phone in %u ms; resetting the BT stack "
+                  "(%u since boot)",
+             (unsigned)S31_FROZEN_PROBE_MS,
+             atomic_load_explicit(&s_frozen_resets, memory_order_relaxed));
+    return true;
+}
+
 static void reconnect_worker(void *context)
 {
     uint32_t started_ms = now_ms();
@@ -1417,6 +1517,9 @@ static void reconnect_worker(void *context)
                 s31_reconnect_cooldown_elapsed(has_recycled, last_recycle_ms, current_ms))) {
             ESP_LOGW(TAG, "%u pages hit 0x0b (connection exists) with no profile up",
                      (unsigned int)(conn_exists - conn_exists_before));
+            force_recycle = true;
+        }
+        if (frozen_link_check(current_ms)) {
             force_recycle = true;
         }
         if (force_recycle) {
@@ -1717,6 +1820,7 @@ void s31_bt_get_status(s31_bt_status_t *status)
     status->hfp_audio_connected = atomic_load(&s_hfp_audio_connected);
     status->recycles = atomic_load_explicit(&s_bt_recycles, memory_order_relaxed);
     status->lmp_to = atomic_load_explicit(&s_lmp_timeouts, memory_order_relaxed);
+    status->frozen_rst = atomic_load_explicit(&s_frozen_resets, memory_order_relaxed);
     status->sco_in = atomic_load_explicit(&s_sco_in_n, memory_order_relaxed);
     status->sco_in_len = atomic_load_explicit(&s_sco_in_len, memory_order_relaxed);
     status->sco_out = atomic_load_explicit(&s_sco_out_n, memory_order_relaxed);
@@ -1752,6 +1856,17 @@ bool s31_bt_test_fault(const char *kind)
     } else if (strcmp(kind, "bt_recycle") == 0) {
         atomic_store_explicit(&s_test_recycle_requested, true, memory_order_release);
         ESP_LOGW(TAG, "TEST: requested local BT stack recycle");
+        return true;
+    } else if (strcmp(kind, "frozen_check") == 0) {
+        /* Runs the frozen-link check now; a live phone answers it. */
+        atomic_store_explicit(&s_at_unanswered, true, memory_order_release);
+        ESP_LOGW(TAG, "TEST: frozen-link check requested");
+        return true;
+    } else if (strcmp(kind, "frozen_link") == 0) {
+        /* Same, but the phone's answer is ignored: exercises the reset and reconnect. */
+        atomic_store_explicit(&s_test_probe_deaf, true, memory_order_release);
+        atomic_store_explicit(&s_at_unanswered, true, memory_order_release);
+        ESP_LOGW(TAG, "TEST: frozen phone link simulated (the next check goes unanswered)");
         return true;
     } else if (strcmp(kind, "conn_exists") == 0) {
         /* Same as a full page of 0x0b; recycles only if no profile is really up. */
