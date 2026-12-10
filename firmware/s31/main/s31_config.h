@@ -49,9 +49,11 @@ enum {
     S31_FROZEN_RESUME_RETRY_MS = 3000,
     S31_FROZEN_RESUME_PRESSES = 4,
     /* Music counts as playing before a call if the phone reported it playing this close to the
-     * call's start (Android pauses it for the ring, and its status may change first). A
-     * restart during a call, or this soon after one ended, resumes that music. */
-    S31_FROZEN_MUSIC_LOOKBACK_MS = 5000,
+     * call's start (Android pauses it for the call, and its status changes first). A restart
+     * during a call, or this soon after one ended, resumes that music. Measured 2026-12-10,
+     * 305 calls: pause to call start median 70 ms, p95 210 ms, max 560 ms (car). Was 5 s, which
+     * also resumed music the driver had paused up to 5 s before a call. */
+    S31_FROZEN_MUSIC_LOOKBACK_MS = 1500,
     S31_FROZEN_CALL_RECENT_MS = 15000,
     /* A2DP opens that get as far as the media config and then fail (BTA_AV_OPEN_EVT status 3)
      * this many times in a row, with hands-free up and no call, restart the S31: Bluedroid kept
