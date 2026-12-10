@@ -91,6 +91,7 @@ static atomic_bool s_test_probe_deaf; /* `fault frozen_link`: ignore the phone's
 /* `fault frozen_calls`: from now until the restart, call commands never reach the phone and
  * its answers to the check are ignored, as on a link frozen at a ring. */
 static atomic_bool s_test_frozen_calls;
+static atomic_bool s_test_a2dp_fail; /* a2dp_open_fail: treat A2DP as down for the check */
 #endif
 static atomic_uint s_sco_in_n;
 static atomic_uint s_sco_in_len;
@@ -1731,8 +1732,14 @@ static void lmp_drop_restart_check(uint32_t current_ms)
  * S31_A2DP_OPEN_FAIL_RESTARTS_MAX in a row, so a phone that refuses A2DP cannot loop it. */
 static void a2dp_open_fail_check(uint32_t current_ms)
 {
-    if (atomic_load_explicit(&s_a2dp_connection_state, memory_order_acquire) ==
-        ESP_A2D_CONNECTION_STATE_CONNECTED) {
+    bool a2dp_connected = atomic_load_explicit(&s_a2dp_connection_state, memory_order_acquire) ==
+                          ESP_A2D_CONNECTION_STATE_CONNECTED;
+#if CONFIG_LARKBRIDGE_TEST_IMAGE
+    if (atomic_load_explicit(&s_test_a2dp_fail, memory_order_acquire)) {
+        a2dp_connected = false;
+    }
+#endif
+    if (a2dp_connected) {
         s_a2dp_fail_restarts = 0U;
         return;
     }
@@ -2198,7 +2205,9 @@ bool s31_bt_test_fault(const char *kind)
         ESP_LOGW(TAG, "TEST: phone link drop with 0x22 simulated");
         return true;
     } else if (strcmp(kind, "a2dp_open_fail") == 0) {
-        /* As if A2DP opens had failed after the media config enough times in a row. */
+        /* As if A2DP opens had failed after the media config enough times in a row (A2DP
+         * counts as down for the check until the restart). */
+        atomic_store_explicit(&s_test_a2dp_fail, true, memory_order_release);
         atomic_store_explicit(&s_a2dp_open_fails, S31_A2DP_OPEN_FAIL_RESTART,
                               memory_order_release);
         ESP_LOGW(TAG, "TEST: %u A2DP open failures simulated", (unsigned)S31_A2DP_OPEN_FAIL_RESTART);
