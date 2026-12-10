@@ -287,6 +287,23 @@ Full bug report and upstream tracking (espressif/esp-idf#19575): [bug-s31-frozen
   next calls had no call audio on the S31, then AT timeouts. A `0x22` drop now restarts the
   S31 like a detected freeze (test fault `lmp_drop`: 5/5 restarts, phone back 11.6 s). The Play
   after it needs the play status sampled as the link drops (`42cb951`, not yet bench-tested).
+- **Car, 2026-12-10** (`42cb951`, then `f9aa60f`):
+  - Hotspot A/B, 10 calls each: 1 freeze with machine1 a light client, 1 with it sending
+    50 UDP packets/s, 0 with the hotspot off. 348 of 351 checks passed; all three freezes
+    recovered by restart (music back about 27 s after hang-up).
+  - Wheel, ring freeze (test fault `frozen_calls`, 4 tries): the S31 restarts 13.4-14.4 s
+    after the ring, the call is back 9.5-10.5 s later, and a second wheel hang-up ends it in
+    0.6 s (2/2 where the call was still ringing; in the other two, Google Voice gave up first).
+    Music came back after the call when it had been playing, and stayed off when it hadn't.
+  - **A2DP that won't reopen** (`33338e6`): once, after a restart, the link dropped again and
+    every A2DP open failed after the media config (18 in a row) until the next restart. Now 3
+    such failures in a row, with hands-free up and no call, restart the S31 (at most 2 in a row
+    until A2DP connects). Car, test fault `a2dp_open_fail` (`f9aa60f`): 2/2 restarts, phone
+    back 13 s, music playing again (Play pressed). The cap is not tested yet: it needs A2DP to
+    stay down between restarts.
+  - **Pending music resume kept** (`98a3da0`): a ring freeze armed "Play after the call", the
+    call ended and the link froze again before Play; the `0x22` restart that followed chose
+    "not playing". A resume still armed now carries into the next restart. Not tested yet.
 - **Not fixed:** a freeze during a ring still loses the first hang-up from the wheel (see
   above).
 

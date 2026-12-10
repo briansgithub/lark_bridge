@@ -5,7 +5,7 @@
 | Component | ESP32-S31 BR/EDR controller (closed `esp32s31-bt-lib`), not our code |
 | Upstream | [espressif/esp-idf#19575](https://github.com/espressif/esp-idf/issues/19575) (Espressif ref IDFGH-18874) |
 | Upstream state | Open, labels `Type: Bug`, `Status: Opened`, last activity 2026-12-08 (checked 2026-12-09) |
-| Our status | Not preventable from the host. Worked around: the S31 detects the freeze and restarts itself (`4100958`; music resume `f4c2d31`; `0x22` drops `42cb951`). An active hotspot client on the phone makes it about 10x more likely (bench) |
+| Our status | Not preventable from the host. Worked around: the S31 detects the freeze and restarts itself (`4100958`; music resume `f4c2d31`; `0x22` drops `42cb951`; A2DP that won't reopen `33338e6`; pending music resume kept `98a3da0`). An active hotspot client on the phone makes it about 10x more likely (bench) |
 | First seen | Home bench 2026-12-06/07; car (Honda CR-V) 2026-12-08/09 |
 | Evidence | `lark_bridge-evidence/car-1208/` (car logs and reports), `firmware/docs/plan-car-call-audio.md` |
 
@@ -70,6 +70,18 @@ Pixel 7a at home answers it):**
 The rate varies a lot from batch to batch, so treat "1 in 5 to 1 in 10" as the working
 figure with a hotspot client on the phone, as in all these car batches. Without one, the bench
 saw about 1 in 50.
+
+**Car, hotspot A/B (2026-12-10, `42cb951`, same script, 10 calls each):**
+
+| Batch | 9 Pro hotspot | Freezes at call end |
+| --- | --- | --- |
+| 01:01 | on, machine1 a client (light traffic: status polls over ssh) | 1 |
+| 01:08 | on, machine1 a client sending 50 UDP packets/s to the phone | 1 |
+| 01:16 | off (machine1 left the hotspot 01:15:50 to 01:24:41) | 0 |
+
+All three freezes in these runs, and the one in the 00:57 wheel test, recovered by restart, with no
+crash. 2/20 with a client against 0/10 without is too few calls to separate in the car, but it
+points the same way as the bench, and well below the 8/38 of 2026-12-09.
 
 **Home bench: an active hotspot client is the main trigger (2026-12-09).** The same script
 (`car_auto.py`, 10 calls a batch), with the rig Pi as the car and the 9 Pro on the desk beside
@@ -246,12 +258,21 @@ reconnect. The code is `firmware/s31/main/bt_gateway.c` (`frozen_link_check`,
    restarts on any `0x22` drop instead of reconnecting, with the same music resume. It takes
    the play status as the link drops, because AVRCP clears it just after. Test fault:
    `lmp_drop`.
-7. **Observe.** `bt.frozen_rst` in the S31 status and telemetry counts these restarts since
+7. **A2DP that won't reopen restarts too** (`33338e6`). In the car (2026-12-10 00:59) a
+   restart was followed by another drop (call audio `0x22`, then the link `0x08`). Hands-free
+   came back, but every A2DP open got as far as the media config and then failed
+   (`BTA_AV_OPEN_EVT::FAILED status: 3`), 18 times in a row until the next restart. So after
+   `S31_A2DP_OPEN_FAIL_RESTART` (3) such failures in a row, with hands-free up and no call, the
+   S31 restarts, with the same music resume. At most `S31_A2DP_OPEN_FAIL_RESTARTS_MAX` (2) in
+   a row (the count rides in `.noinit` and clears when A2DP connects), so a phone that refuses
+   A2DP can't make it loop. Test fault: `a2dp_open_fail`.
+8. **Observe.** `bt.frozen_rst` in the S31 status and telemetry counts these restarts since
    power-on (it survives the restart). The test harness (`car_auto.py`) counts a reboot
    within 15 s of `PHONELINK restarting the S31` as planned, not a crash.
-8. **Test hooks** (test images only): `fault frozen_check` probes a live phone (it answers
+9. **Test hooks** (test images only): `fault frozen_check` probes a live phone (it answers
    and nothing restarts); `fault frozen_link` ignores the answer once to force the full path;
-   `fault lmp_drop` acts as if the link had just dropped with `0x22`.
+   `fault lmp_drop` acts as if the link had just dropped with `0x22`; `fault a2dp_open_fail`
+   acts as if 3 A2DP opens had failed (A2DP counts as down for the check until the restart).
 
 **Measured** (car, `4100958`):
 
@@ -274,7 +295,18 @@ comes back by itself in about 25 s. Neither real freeze crashed.
   hang-up, hands-free back 7.7-11.2 s later, the car shows the call again and a second
   hang-up stops it in 1.5 s. So the phone rings about 20 s too long. The restart also left
   the music paused after the call. Since `f4c2d31` the S31 presses Play once the call is
-  over (see the plan). Not tested in the car yet.
+  over (see the plan). Car, wheel test (2026-12-10, `42cb951`, test fault `frozen_calls`, two
+  tries): the S31 restarted 13.4 s after the ring both times, and the car showed the call again.
+  In one, the second wheel hang-up ended the call 0.6 s after the press. In the other, the
+  Google Voice call timed out first, and the reconnect then dropped again (call audio `0x22`,
+  link `0x08`) and A2DP never reopened until the next restart: fixed by step 7 (`33338e6`).
+  No music was playing, and the S31 correctly pressed no Play. Again with `f9aa60f` (01:36,
+  music playing): restarts 14.3 and 14.4 s after the ring, call back 9.5 and 10.5 s later.
+  In one, the second hang-up ended the call 0.6 s after the press and the music came back 3 s
+  later. In the other, the call timed out first, then the link froze again (`0x22`). The
+  `0x22` restart came, but it dropped the pending "Play after the call"; the phone resumed the
+  music by itself on reconnect. A pending resume now carries over a restart (`98a3da0`, see the
+  plan).
 - **Freeze right after connecting:** no call is involved, so nothing triggers the probe. The
   link drops after 30 s and reconnects on its own. Seen once in the car, right after a
   crash-reboot. Seen once on the bench (2026-12-09 13:14, `f4c2d31`), 7 s after a planned
@@ -326,8 +358,8 @@ eSCO removal at hang-up. Hold that until the project-end post we've planned to E
 
 - The bench hotspot A/B above (9/35 with an active client, 1/50 idle, 1/50 off): it narrows
   #19575's hotspot correlation to Wi-Fi traffic on the hotspot.
-- Freeze rate in the car with the 9 Pro's hotspot off (machine1 on another network), to
-  confirm the bench result there.
+- Freeze rate in the car with the 9 Pro's hotspot off: 0/10 on 2026-12-10 (2/20 with a
+  client). More calls needed to confirm the bench result there.
 - A btsnoop or air trace of one freeze, showing the order of `LMP_channel_classification`
   and `LMP_remove_eSCO_link_req` on air.
 - A run with the stock `hfp_hf` example and default logging, as Espressif asked.
