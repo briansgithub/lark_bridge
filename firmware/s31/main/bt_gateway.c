@@ -1530,6 +1530,11 @@ static uint32_t frozen_resume_choice(uint32_t current_ms, bool playing)
     bool call_on = s_call_present || s_call_setup;
     bool call_recent = call_on || (s_call_gone_ms != 0U &&
                                    current_ms - s_call_gone_ms <= S31_FROZEN_CALL_RECENT_MS);
+    /* A resume from the last restart still pending (car 2026-12-10 01:38: the link froze again
+     * as the call ended, before Play; the next restart must not drop it). */
+    if (s_resume_armed) {
+        return call_on && s_resume_after_call ? FROZEN_RESUME_AFTER_CALL : FROZEN_RESUME_PLAY;
+    }
     if (call_on && (playing || s_music_before_call)) {
         return FROZEN_RESUME_AFTER_CALL;
     }
