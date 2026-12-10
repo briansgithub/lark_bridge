@@ -46,6 +46,14 @@ static atomic_uint s_lmp_timeouts;
  * on the S31, then AT timeouts). */
 static atomic_bool s_lmp_drop_restart;
 static atomic_bool s_lmp_drop_playing; /* the phone's play status as the link dropped */
+/* Whether a call (or call setup) was on as the link dropped: the hands-free link goes down with
+ * it and clears s_call_present/s_call_setup before the restart decides (bench 2026-12-10 03:22:
+ * a 0x22 during an outgoing call's ringing; the restart planned no Play and the music stayed
+ * off after the call). */
+static atomic_bool s_lmp_drop_call;
+/* When the phone's call or call setup last began (HFP callbacks), so "music before the call"
+ * does not depend on the worker's tick seeing the call start. */
+static _Atomic uint32_t s_call_began_ms;
 /* A2DP opens in a row that reached the media config and then failed (a2dp_callback), and
  * whether the open in progress reached it. Reset when A2DP connects. */
 static atomic_uint s_a2dp_open_fails;
@@ -392,6 +400,8 @@ static void disconn_on_acl_down(const uint8_t address[ESP_BD_ADDR_LEN], esp_bt_s
                      atomic_load_explicit(&s_lmp_timeouts, memory_order_relaxed));
             /* AVRCP clears the play status just after this, so take it now. */
             atomic_store_explicit(&s_lmp_drop_playing, meta_phone_playing(), memory_order_relaxed);
+            atomic_store_explicit(&s_lmp_drop_call, s_call_present || s_call_setup,
+                                  memory_order_relaxed);
             atomic_store_explicit(&s_lmp_drop_restart, true, memory_order_release);
         }
         ESP_LOGI(TAG, "phone ACL down reason=0x%02x (not an intentional-disconnect strike)", hci);
@@ -908,7 +918,11 @@ static void hfp_callback(esp_hf_client_cb_event_t event, esp_hf_client_cb_param_
         break;
     case ESP_HF_CLIENT_CIND_CALL_EVT: {
         bool was_present = s_call_present;
+        bool was_on = s_call_present || s_call_setup;
         s_call_present = parameter->call.status == ESP_HF_CALL_STATUS_CALL_IN_PROGRESS;
+        if (!was_on && s_call_present) {
+            atomic_store_explicit(&s_call_began_ms, now_ms() | 1U, memory_order_release);
+        }
         if (was_present && !s_call_present &&
             atomic_load_explicit(&s_hfp_audio_connected, memory_order_acquire)) {
             atomic_store_explicit(&s_call_end_ms, now_ms() | 1U, memory_order_release);
@@ -919,13 +933,18 @@ static void hfp_callback(esp_hf_client_cb_event_t event, esp_hf_client_cb_param_
         call_state_set(0, s_call_present ? 1U : 0U, "call");
         break;
     }
-    case ESP_HF_CLIENT_CIND_CALL_SETUP_EVT:
+    case ESP_HF_CLIENT_CIND_CALL_SETUP_EVT: {
+        bool was_on = s_call_present || s_call_setup;
         s_call_setup = parameter->call_setup.status != ESP_HF_CALL_SETUP_STATUS_IDLE;
+        if (!was_on && s_call_setup) {
+            atomic_store_explicit(&s_call_began_ms, now_ms() | 1U, memory_order_release);
+        }
         update_call_route();
         call_state_set(1, parameter->call_setup.status <= 3 ? (uint8_t)parameter->call_setup.status
                                                              : 0U,
                        "callsetup");
         break;
+    }
     case ESP_HF_CLIENT_CIND_SERVICE_AVAILABILITY_EVT:
         atomic_store_explicit(&s_phone_service,
                               parameter->service_availability.status ==
@@ -1505,6 +1524,17 @@ static uint32_t s_call_gone_ms;   /* when the last call went away; 0 while one i
 static bool s_call_was_on;
 static bool s_music_before_call;
 
+/* Whether the phone played music up to the start of the call that is on (or just was). The start
+ * is the HFP callbacks' time, not this worker's tick, which can come late or not at all before a
+ * drop. */
+static bool music_before_call_began(uint32_t current_ms)
+{
+    uint32_t began = atomic_load_explicit(&s_call_began_ms, memory_order_acquire);
+    uint32_t at = began != 0U ? began : current_ms;
+    return s_music_seen_ms != 0U &&
+           (int32_t)(at - s_music_seen_ms) <= (int32_t)S31_FROZEN_MUSIC_LOOKBACK_MS;
+}
+
 static void music_call_track(uint32_t current_ms)
 {
     portENTER_CRITICAL(&s_meta_mux);
@@ -1512,9 +1542,7 @@ static void music_call_track(uint32_t current_ms)
     portEXIT_CRITICAL(&s_meta_mux);
     bool call_on = s_call_present || s_call_setup;
     if (call_on && !s_call_was_on) {
-        s_music_before_call = playing || (s_music_seen_ms != 0U &&
-                                          current_ms - s_music_seen_ms <=
-                                              S31_FROZEN_MUSIC_LOOKBACK_MS);
+        s_music_before_call = playing || music_before_call_began(current_ms);
         s_call_gone_ms = 0U;
     } else if (!call_on && s_call_was_on) {
         s_call_gone_ms = current_ms | 1U;
@@ -1526,10 +1554,13 @@ static void music_call_track(uint32_t current_ms)
 }
 
 /* What the restart should resume: music playing now, or music a current or just-ended call
- * paused. */
-static uint32_t frozen_resume_choice(uint32_t current_ms, bool playing)
+ * paused. call_at_drop: a call was on as the link dropped (the drop clears the call flags). */
+static uint32_t frozen_resume_choice(uint32_t current_ms, bool playing, bool call_at_drop)
 {
-    bool call_on = s_call_present || s_call_setup;
+    bool call_on = s_call_present || s_call_setup || call_at_drop;
+    /* A call this worker has not seen start yet: judge its music from the callbacks' start. */
+    bool music_before_call = call_on && !s_call_was_on ? music_before_call_began(current_ms)
+                                                       : s_music_before_call;
     bool call_recent = call_on || (s_call_gone_ms != 0U &&
                                    current_ms - s_call_gone_ms <= S31_FROZEN_CALL_RECENT_MS);
     /* A resume from the last restart still pending (car 2026-12-10 01:38: the link froze again
@@ -1537,10 +1568,10 @@ static uint32_t frozen_resume_choice(uint32_t current_ms, bool playing)
     if (s_resume_armed) {
         return call_on && s_resume_after_call ? FROZEN_RESUME_AFTER_CALL : FROZEN_RESUME_PLAY;
     }
-    if (call_on && (playing || s_music_before_call)) {
+    if (call_on && (playing || music_before_call)) {
         return FROZEN_RESUME_AFTER_CALL;
     }
-    if (playing || (call_recent && s_music_before_call)) {
+    if (playing || (call_recent && music_before_call)) {
         return FROZEN_RESUME_PLAY;
     }
     return FROZEN_RESUME_NONE;
@@ -1699,7 +1730,7 @@ static void frozen_link_check(uint32_t current_ms)
     portENTER_CRITICAL(&s_meta_mux);
     bool playing = s_meta.have_play_status && s_meta.play_status == ESP_AVRC_PLAYBACK_PLAYING;
     portEXIT_CRITICAL(&s_meta_mux);
-    uint32_t resume = frozen_resume_choice(current_ms, playing);
+    uint32_t resume = frozen_resume_choice(current_ms, playing, false);
     atomic_fetch_add_explicit(&s_frozen_resets, 1U, memory_order_relaxed);
     ESP_LOGW(TAG, "PHONELINK frozen: no answer from the phone in %u ms (music %s)",
              (unsigned)S31_FROZEN_PROBE_MS,
@@ -1720,16 +1751,17 @@ static void lmp_drop_restart_check(uint32_t current_ms)
         return;
     }
     bool at_drop = atomic_load_explicit(&s_lmp_drop_playing, memory_order_relaxed);
+    bool call_at_drop = atomic_load_explicit(&s_lmp_drop_call, memory_order_relaxed);
     uint32_t seen_age = s_music_seen_ms != 0U ? current_ms - s_music_seen_ms : UINT32_MAX;
     bool playing = at_drop || seen_age <= S31_FROZEN_MUSIC_LOOKBACK_MS;
-    uint32_t resume = frozen_resume_choice(current_ms, playing);
+    uint32_t resume = frozen_resume_choice(current_ms, playing, call_at_drop);
     atomic_fetch_add_explicit(&s_frozen_resets, 1U, memory_order_relaxed);
     ESP_LOGW(TAG, "PHONELINK frozen: the phone link dropped with 0x22; restarting for a clean "
-                  "stack (music %s; at drop %d, seen %ld ms ago)",
+                  "stack (music %s; at drop %d, call %d, seen %ld ms ago)",
              resume == FROZEN_RESUME_AFTER_CALL ? "paused by the call; Play after it"
              : resume == FROZEN_RESUME_PLAY     ? "was playing; Play once the phone is back"
                                                 : "not playing",
-             (int)at_drop, seen_age == UINT32_MAX ? -1L : (long)seen_age);
+             (int)at_drop, (int)call_at_drop, seen_age == UINT32_MAX ? -1L : (long)seen_age);
     frozen_link_restart(resume);
 }
 
@@ -1767,7 +1799,7 @@ static void a2dp_open_fail_check(uint32_t current_ms)
     }
     uint32_t seen_age = s_music_seen_ms != 0U ? current_ms - s_music_seen_ms : UINT32_MAX;
     bool playing = meta_phone_playing() || seen_age <= S31_FROZEN_MUSIC_LOOKBACK_MS;
-    uint32_t resume = frozen_resume_choice(current_ms, playing);
+    uint32_t resume = frozen_resume_choice(current_ms, playing, false);
     ++s_a2dp_fail_restarts;
     atomic_fetch_add_explicit(&s_frozen_resets, 1U, memory_order_relaxed);
     ESP_LOGW(TAG, "PHONELINK A2DP open failed %u times in a row with hands-free up; restarting "
@@ -2215,6 +2247,12 @@ bool s31_bt_test_fault(const char *kind)
     } else if (strcmp(kind, "lmp_drop") == 0) {
         /* As if the phone link had just dropped with 0x22: exercises the restart that follows. */
         atomic_store_explicit(&s_lmp_drop_playing, meta_phone_playing(), memory_order_relaxed);
+        atomic_store_explicit(&s_lmp_drop_call, s_call_present || s_call_setup,
+                              memory_order_relaxed);
+        /* A real drop takes hands-free down with it, which clears the call flags before the
+         * restart decides; do the same so a drop during a call is tested as it happens. */
+        s_call_present = false;
+        s_call_setup = false;
         atomic_store_explicit(&s_lmp_drop_restart, true, memory_order_release);
         ESP_LOGW(TAG, "TEST: phone link drop with 0x22 simulated");
         return true;
