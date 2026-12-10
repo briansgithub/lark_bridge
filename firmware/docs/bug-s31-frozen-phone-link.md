@@ -230,18 +230,22 @@ reconnect. The code is `firmware/s31/main/bt_gateway.c` (`frozen_link_check`,
 `firmware/s31/main/s31_config.h`.
 
 1. **Suspect.** Either of these marks the link as suspect:
-   - Call audio is still open `S31_FROZEN_SCO_AFTER_CALL_MS` (3 s) after the phone reported
+   - Call audio is still open `S31_FROZEN_SCO_AFTER_CALL_MS` (2 s since `bbf45e6`; was 3 s) after the phone reported
      the call ended. A healthy phone closes it within 0.5 s.
    - A call command (answer, reject, hang up) got no reply from the phone.
 2. **Probe.** The S31 sends `AT+CLCC` (`esp_hf_client_query_current_calls`). A live phone
    answers in about 0.1 s. Its OK arrives as `ESP_HF_CLIENT_AT_RESPONSE_EVT`.
-3. **Restart.** With no answer in `S31_FROZEN_PROBE_MS` (3 s), the S31 writes a small record
+3. **Restart.** With no answer in `S31_FROZEN_PROBE_MS` (2 s since `bbf45e6`; was 3 s), the S31 writes a small record
    to `.noinit` RAM (`s_frozen_persist`: magic, restart count, "music was playing" flag,
    checksum). It logs `PHONELINK frozen ...` / `PHONELINK restarting the S31 ...` and calls
    `esp_restart()`. A chip reset is the only way to clear the controller's state, and it
    avoids the Bluedroid-disable crash above.
 4. **Reconnect.** The normal reconnect worker brings HFP, A2DP and AVRCP back. The phone
-   holds the stale link for about 5 s (`S31_BT_RECONNECT_BOOT_HOLD_MS`).
+   holds the stale link for about 5 s (`S31_BT_RECONNECT_BOOT_HOLD_MS`). When the restart
+   has music to resume, A2DP is paged first (`bbf45e6`): bench, 20 simulated freezes, music
+   back 16.4 s median after the fault (was 19.9 s with HFP first, `f4c2d31`, 30 tries). In 2
+   of the 20 no page went out until 14 s instead of 7 s (about 10 s later music); `81014af`
+   logs the reconnect gate to find out why.
 5. **Resume music.** Android pauses media when the BT link goes away. If the record says
    music was playing, the S31 waits for A2DP, AVRCP and the first play status, then settles
    `S31_FROZEN_RESUME_SETTLE_MS` (1.5 s). If the phone still isn't playing, it presses Play
@@ -262,7 +266,12 @@ reconnect. The code is `firmware/s31/main/bt_gateway.c` (`frozen_link_check`,
    came while an outgoing call rang; the restart planned no Play, the call went on, and the
    music stayed off after it. When the call began now comes from the hands-free callbacks
    too, so "music before the call" no longer depends on the worker's tick. Test fault:
-   `lmp_drop` (it clears the call flags as a real drop does).
+   `lmp_drop` (it clears the call flags as a real drop does). Since `6adadc0` no A2DP page
+   goes out while a call is on: on the bench (05:32) a restart during a call paged A2DP
+   before the call audio had opened, the open stalled, the call audio never came, and the
+   link dropped with `0x22` 30 s later. In the 8 tries that worked, the call audio had opened
+   first. With the hold, 8 of 8 tries (`bench_call_drop.py`, ringing and in conversation)
+   kept the call with its audio, and the music was back 3.4 s after the hang-up.
 7. **A2DP that won't reopen restarts too** (`33338e6`). In the car (2026-12-10 00:59) a
    restart was followed by another drop (call audio `0x22`, then the link `0x08`). Hands-free
    came back, but every A2DP open got as far as the media config and then failed
@@ -294,7 +303,8 @@ comes back by itself in about 25 s. Neither real freeze crashed.
 ## Known gaps
 
 - **Freeze at a ring:** the S31 can't answer or reject until the probe fails. The command
-  times out after 5 s, the probe takes 3 s, so the restart comes about 8 s later. A hang-up
+  times out after 5 s, the probe takes 3 s, so the restart comes about 8 s later (2.5 s and
+  2 s since `bbf45e6`: about 4.5 s; phone AT replies measured 49/49 within 0.49 s). A hang-up
   from the wheel in that window is lost, and the phone rings on. Bench, simulated with the
   test fault `frozen_calls` (2026-12-09, 6 tries): restart 9.4-9.7 s after the wheel
   hang-up, hands-free back 7.7-11.2 s later, the car shows the call again and a second
