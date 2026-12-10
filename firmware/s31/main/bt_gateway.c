@@ -447,8 +447,10 @@ bool s31_bt_avrcp_command_supported(uint8_t command)
 /* ---- Call control: car call buttons forwarded from the output board ----
  * The phone's call indicators are mirrored into s_call_state (sent to the
  * output as CALL_STATE), and one command at a time waits for the phone's
- * AT response (sent back as CALL_RESULT). See bridge_call.h. */
-#define CALL_RESPONSE_TIMEOUT_MS 5000U
+ * AT response (sent back as CALL_RESULT). See bridge_call.h. The 9 Pro answered 49 of 49
+ * commands within 0.49 s (median 0.13 s; logs 2026-12-08..10); no answer in 2.5 s is a frozen
+ * link (frozen_link_check), and the wheel's ring freeze restarts that much sooner (was 5 s). */
+#define CALL_RESPONSE_TIMEOUT_MS 2500U
 static portMUX_TYPE s_call_mux = portMUX_INITIALIZER_UNLOCKED;
 static bridge_call_state_t s_call_state;
 static uint32_t s_call_state_gen = 1U;
@@ -1804,6 +1806,13 @@ static void reconnect_worker(void *context)
     s31_phone_retry_t phone_retry = {0};
 #endif
     (void)context;
+    /* After a frozen-link restart that must press Play (no call on), page A2DP first: Play needs
+     * A2DP and AVRCP, and hands-free otherwise comes first and costs about 2 s (bench: A2DP up
+     * 2.2 s after hands-free). A restart during a call keeps hands-free first. */
+    if (s_resume_armed && !s_resume_after_call) {
+        prefer_hfp = false;
+        ESP_LOGI(TAG, "PHONELINK music to resume: reconnecting A2DP first");
+    }
 
     for (;;) {
         esp_bd_addr_t peer;
