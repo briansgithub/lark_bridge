@@ -299,11 +299,21 @@ Full bug report and upstream tracking (espressif/esp-idf#19575): [bug-s31-frozen
     every A2DP open failed after the media config (18 in a row) until the next restart. Now 3
     such failures in a row, with hands-free up and no call, restart the S31 (at most 2 in a row
     until A2DP connects). Car, test fault `a2dp_open_fail` (`f9aa60f`): 2/2 restarts, phone
-    back 13 s, music playing again (Play pressed). The cap is not tested yet: it needs A2DP to
-    stay down between restarts.
+    back 13 s, music playing again (Play pressed). Bench, cap (`98a3da0`, the fault re-sent as soon
+    as hands-free was back, before A2DP): restarts 1/2 and 2/2, then "not again" and no restart;
+    music playing again after one Play press.
   - **Pending music resume kept** (`98a3da0`): a ring freeze armed "Play after the call", the
     call ended and the link froze again before Play; the `0x22` restart that followed chose
-    "not playing". A resume still armed now carries into the next restart. Not tested yet.
+    "not playing". A resume still armed now carries into the next restart. Bench (`98a3da0`,
+    ring freeze, then `fault lmp_drop` 0-0.1 s after the call ended): 2/2 the second restart kept
+    "Play once the phone is back", Play pressed, music back 15.1 and 34.3 s after the call. A third
+    try had no music before the ring: no Play planned, as it should be.
+- **Bench, 2026-12-10 night** (`98a3da0`): `fault lmp_drop` with music playing, 5/5 restarts
+  with Play pressed (was 1/5 before `42cb951`), music back median 15.4 s (14.6-24.1). Regression,
+  10 calls with the phone's hotspot off: 116/119 checks, 3 freezes (2 at call end, 1 as a call
+  was dialed right after a restart: caught by the `0x22` restart), all recovered. 3/10 is high
+  against the earlier 1/50 with the hotspot off; Brian was using the 9 Pro on Wi-Fi meanwhile,
+  so the phone's own Wi-Fi traffic may matter too (one batch: a lead, not a finding).
 - **Not fixed:** a freeze during a ring still loses the first hang-up from the wheel (see
   above).
 

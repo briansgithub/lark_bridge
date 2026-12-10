@@ -305,8 +305,8 @@ comes back by itself in about 25 s. Neither real freeze crashed.
   In one, the second hang-up ended the call 0.6 s after the press and the music came back 3 s
   later. In the other, the call timed out first, then the link froze again (`0x22`). The
   `0x22` restart came, but it dropped the pending "Play after the call"; the phone resumed the
-  music by itself on reconnect. A pending resume now carries over a restart (`98a3da0`, see the
-  plan).
+  music by itself on reconnect. A pending resume now carries over a restart (`98a3da0`): bench
+  2/2 with Play pressed after the second restart (see the plan).
 - **Freeze right after connecting:** no call is involved, so nothing triggers the probe. The
   link drops after 30 s and reconnects on its own. Seen once in the car, right after a
   crash-reboot. Seen once on the bench (2026-12-09 13:14, `f4c2d31`), 7 s after a planned
@@ -320,8 +320,8 @@ comes back by itself in about 25 s. Neither real freeze crashed.
   state after the `0x22` drop broke the next calls' audio. Since `9d6dc08` a `0x22` drop
   restarts the S31 (step 6). Bench, `fault lmp_drop` with music playing (`9d6dc08`): 5/5
   restarted 0.4-0.6 s after the fault, phone back 11.6 s; Play was pressed only 1/5 because
-  the "playing" sample was stale. `42cb951` samples it as the link drops; not yet tested
-  (the 9 Pro went offline).
+  the "playing" sample was stale. `42cb951` samples it as the link drops: bench (`98a3da0`)
+  5/5 Play pressed, music back median 15.4 s after the fault.
 - **Still about 25 s of silence** after a freeze at hang-up. Shorter thresholds (2 s + 2 s)
   and a shorter boot hold after a planned restart could cut about 3 s. Not done yet.
 - **Not prevented:** the controller still freezes at the same rate, so a fix has to come from
