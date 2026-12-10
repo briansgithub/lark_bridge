@@ -1810,6 +1810,8 @@ static void a2dp_open_fail_check(uint32_t current_ms)
     frozen_link_restart(resume);
 }
 
+static uint32_t s_reconnect_gate_logged = UINT32_MAX; /* reconnect worker only */
+
 static void reconnect_worker(void *context)
 {
     uint32_t started_ms = now_ms();
@@ -2027,6 +2029,24 @@ static void reconnect_worker(void *context)
                     }
                 }
             }
+        }
+        /* Why no page goes out while the phone is away (bench 2026-12-10 04:39: 2 of 20 frozen-
+         * link restarts paged nothing until 14 s instead of 7 s). Logged when it changes. */
+        if (both_down) {
+            uint32_t gate = (reconnect_allowed ? 1U : 0U) | (boot_held ? 2U : 0U) |
+                            (profiles_ready ? 4U : 0U) | (hfp.pending ? 8U : 0U) |
+                            (a2dp.pending ? 16U : 0U) | (prefer_hfp ? 32U : 0U) |
+                            ((uint32_t)(hfp_state & 0xF) << 8) | ((uint32_t)(a2dp_state & 0xF) << 12);
+            if (gate != s_reconnect_gate_logged) {
+                s_reconnect_gate_logged = gate;
+                ESP_LOGI(TAG, "reconnect gate: allowed=%u boot_hold=%u ready=%u pending=%u/%u "
+                              "prefer_hfp=%u hfp=%d a2dp=%d next in %ld ms",
+                         gate & 1U, (gate >> 1) & 1U, (gate >> 2) & 1U, (gate >> 3) & 1U,
+                         (gate >> 4) & 1U, (gate >> 5) & 1U, hfp_state, a2dp_state,
+                         (long)(int32_t)(next_attempt_ms - current_ms));
+            }
+        } else {
+            s_reconnect_gate_logged = UINT32_MAX;
         }
         vTaskDelay(pdMS_TO_TICKS(250U));
     }

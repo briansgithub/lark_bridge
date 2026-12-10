@@ -256,8 +256,13 @@ reconnect. The code is `firmware/s31/main/bt_gateway.c` (`frozen_link_check`,
    bench (2026-12-09 14:12) its hands-free audio state stayed "shutting", the phone's next two
    calls never opened call audio on the S31, and AT timeouts followed. So the S31 now
    restarts on any `0x22` drop instead of reconnecting, with the same music resume. It takes
-   the play status as the link drops, because AVRCP clears it just after. Test fault:
-   `lmp_drop`.
+   the play status as the link drops, because AVRCP clears it just after. Since `15c5649` it
+   also takes whether a call is on at the drop: the drop takes hands-free down, which clears
+   the call flags before the restart decides. On the bench (2026-12-10 03:22) a real `0x22`
+   came while an outgoing call rang; the restart planned no Play, the call went on, and the
+   music stayed off after it. When the call began now comes from the hands-free callbacks
+   too, so "music before the call" no longer depends on the worker's tick. Test fault:
+   `lmp_drop` (it clears the call flags as a real drop does).
 7. **A2DP that won't reopen restarts too** (`33338e6`). In the car (2026-12-10 00:59) a
    restart was followed by another drop (call audio `0x22`, then the link `0x08`). Hands-free
    came back, but every A2DP open got as far as the media config and then failed
