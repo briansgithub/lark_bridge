@@ -253,7 +253,10 @@ reconnect. The code is `firmware/s31/main/bt_gateway.c` (`frozen_link_check`,
    never during a call. Since `f4c2d31`, music that a call paused counts too: if the music was
    playing when the call began, a restart during the call presses Play once the call is over
    (after 4 s: Android ignores Play right after a call), and the S31 presses again, up to 4
-   times 3 s apart, until the phone reports playing.
+   times 3 s apart, until the phone reports playing. "Playing when the call began" means the
+   phone reported it playing within `S31_FROZEN_MUSIC_LOOKBACK_MS` (1.5 s since `11d2672`; was
+   5 s) of the call's start. Android pauses first: over 305 calls the gap was 70 ms median, 560
+   ms at most. Music the driver paused 3.2-3.4 s before a call now stays paused (bench, 3/3).
 6. **A drop with `0x22` restarts too** (`9d6dc08`, `42cb951`). A freeze the probe can't see
    (right after a reconnect, or at a ring before any command) still ends with the controller
    dropping the link with `0x22` after 30 s. Bluedroid's state can outlive that drop: on the
@@ -337,8 +340,9 @@ comes back by itself in about 25 s. Neither real freeze crashed.
   restarted 0.4-0.6 s after the fault, phone back 11.6 s; Play was pressed only 1/5 because
   the "playing" sample was stale. `42cb951` samples it as the link drops: bench (`98a3da0`)
   5/5 Play pressed, music back median 15.4 s after the fault.
-- **Still about 25 s of silence** after a freeze at hang-up. Shorter thresholds (2 s + 2 s)
-  and a shorter boot hold after a planned restart could cut about 3 s. Not done yet.
+- **Still about 15 s of silence** after a freeze at hang-up on the bench (was about 25 s
+  before `bbf45e6`: 2 s + 2 s thresholds, A2DP first). A shorter boot hold after a planned
+  restart could cut a little more. Not done yet.
 - **Not prevented:** the controller still freezes at the same rate, so a fix has to come from
   Espressif. Keeping the phone's hotspot unused during calls cuts it about tenfold on the bench.
 
