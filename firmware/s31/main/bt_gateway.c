@@ -46,6 +46,12 @@ static atomic_uint s_lmp_timeouts;
  * on the S31, then AT timeouts). */
 static atomic_bool s_lmp_drop_restart;
 static atomic_bool s_lmp_drop_playing; /* the phone's play status as the link dropped */
+/* A2DP opens in a row that reached the media config and then failed (a2dp_callback), and
+ * whether the open in progress reached it. Reset when A2DP connects. */
+static atomic_uint s_a2dp_open_fails;
+static atomic_bool s_a2dp_open_cfg;
+/* Restarts for those failures in a row (carried across them in .noinit); reconnect worker. */
+static uint32_t s_a2dp_fail_restarts;
 /* Frozen-link watch (frozen_link_check): AT responses from the phone, when the last call
  * ended while its call audio was open (0 = nothing to watch), a call command the phone
  * never answered, and the stack resets it made. */
@@ -62,6 +68,7 @@ typedef struct {
     uint32_t magic;
     uint32_t restarts;
     uint32_t resume;
+    uint32_t a2dp_fail_restarts;
     uint32_t check;
 } s31_frozen_persist_t;
 static __NOINIT_ATTR s31_frozen_persist_t s_frozen_persist;
@@ -194,7 +201,8 @@ static void disconn_tracker_restore(void)
 
 static uint32_t frozen_persist_check(const s31_frozen_persist_t *p)
 {
-    return ~(p->magic ^ (p->restarts * 0x9E3779B1U) ^ (p->resume << 20));
+    return ~(p->magic ^ (p->restarts * 0x9E3779B1U) ^ (p->resume << 20) ^
+             (p->a2dp_fail_restarts << 26));
 }
 
 /* Boot: after a frozen-link restart, keep its count and arm the music resume. */
@@ -206,6 +214,7 @@ static void frozen_restart_restore(void)
                  saved.resume <= FROZEN_RESUME_AFTER_CALL;
     uint32_t restarts = valid ? saved.restarts : 0U;
     atomic_store_explicit(&s_frozen_resets, restarts, memory_order_relaxed);
+    s_a2dp_fail_restarts = valid ? saved.a2dp_fail_restarts : 0U;
     if (valid && saved.resume != 0U) {
         s_resume_armed = saved.resume == FROZEN_RESUME_PLAY ||
                          saved.resume == FROZEN_RESUME_AFTER_CALL;
@@ -222,6 +231,7 @@ static void frozen_restart_restore(void)
     s_frozen_persist.magic = S31_FROZEN_PERSIST_MAGIC;
     s_frozen_persist.restarts = restarts;
     s_frozen_persist.resume = 0U;
+    s_frozen_persist.a2dp_fail_restarts = s_a2dp_fail_restarts;
     s_frozen_persist.check = frozen_persist_check(&s_frozen_persist);
 }
 
@@ -232,6 +242,7 @@ static void frozen_link_restart(uint32_t resume)
     s_frozen_persist.magic = S31_FROZEN_PERSIST_MAGIC;
     s_frozen_persist.restarts = atomic_load_explicit(&s_frozen_resets, memory_order_relaxed);
     s_frozen_persist.resume = resume;
+    s_frozen_persist.a2dp_fail_restarts = s_a2dp_fail_restarts;
     s_frozen_persist.check = frozen_persist_check(&s_frozen_persist);
     ESP_LOGW(TAG, "PHONELINK restarting the S31 to clear the frozen link");
     vTaskDelay(pdMS_TO_TICKS(100U)); /* let the log drain */
@@ -962,9 +973,20 @@ static void a2dp_data_callback(const uint8_t *data, uint32_t length)
 static void a2dp_callback(esp_a2d_cb_event_t event, esp_a2d_cb_param_t *parameter)
 {
     switch (event) {
-    case ESP_A2D_CONNECTION_STATE_EVT:
-        atomic_store_explicit(&s_a2dp_connection_state, parameter->conn_stat.state,
-                              memory_order_release);
+    case ESP_A2D_CONNECTION_STATE_EVT: {
+        int previous = atomic_exchange_explicit(&s_a2dp_connection_state,
+                                                parameter->conn_stat.state, memory_order_acq_rel);
+        if (parameter->conn_stat.state == ESP_A2D_CONNECTION_STATE_CONNECTING) {
+            atomic_store_explicit(&s_a2dp_open_cfg, false, memory_order_relaxed);
+        } else if (parameter->conn_stat.state == ESP_A2D_CONNECTION_STATE_CONNECTED) {
+            atomic_store_explicit(&s_a2dp_open_fails, 0U, memory_order_release);
+        } else if (parameter->conn_stat.state == ESP_A2D_CONNECTION_STATE_DISCONNECTED &&
+                   previous == ESP_A2D_CONNECTION_STATE_CONNECTING &&
+                   atomic_exchange_explicit(&s_a2dp_open_cfg, false, memory_order_relaxed)) {
+            unsigned int fails =
+                atomic_fetch_add_explicit(&s_a2dp_open_fails, 1U, memory_order_acq_rel) + 1U;
+            ESP_LOGW(TAG, "A2DP open failed after the media config (%u in a row)", fails);
+        }
         if (parameter->conn_stat.state == ESP_A2D_CONNECTION_STATE_CONNECTED ||
             parameter->conn_stat.state == ESP_A2D_CONNECTION_STATE_DISCONNECTED) {
             atomic_fetch_add_explicit(&s_a2dp_connection_completions, 1U, memory_order_release);
@@ -983,6 +1005,7 @@ static void a2dp_callback(esp_a2d_cb_event_t event, esp_a2d_cb_param_t *paramete
             s31_gateway_apply_session_event(BRIDGE_SESSION_EVENT_A2DP_DOWN);
         }
         break;
+    }
     case ESP_A2D_AUDIO_CFG_EVT: {
         const esp_a2d_mcc_t *codec = &parameter->audio_cfg.mcc;
         bool peer_allowed = upstream_allowed(parameter->audio_cfg.remote_bda);
@@ -1002,6 +1025,7 @@ static void a2dp_callback(esp_a2d_cb_event_t event, esp_a2d_cb_param_t *paramete
             (void)esp_a2d_sink_disconnect(parameter->audio_cfg.remote_bda);
         } else {
             s31_audio_router_set_a2dp_rate(rate);
+            atomic_store_explicit(&s_a2dp_open_cfg, true, memory_order_relaxed);
             ESP_LOGI(TAG, "A2DP media configured at %lu Hz stereo SBC",
                      (unsigned long)rate);
         }
@@ -1701,6 +1725,45 @@ static void lmp_drop_restart_check(uint32_t current_ms)
     frozen_link_restart(resume);
 }
 
+/* Reconnect worker only: A2DP opens that keep failing after the media config while
+ * hands-free is up mean Bluedroid kept state from a dropped link; only a restart has cleared
+ * it. Not during a call (the restart would cut its audio); at most
+ * S31_A2DP_OPEN_FAIL_RESTARTS_MAX in a row, so a phone that refuses A2DP cannot loop it. */
+static void a2dp_open_fail_check(uint32_t current_ms)
+{
+    if (atomic_load_explicit(&s_a2dp_connection_state, memory_order_acquire) ==
+        ESP_A2D_CONNECTION_STATE_CONNECTED) {
+        s_a2dp_fail_restarts = 0U;
+        return;
+    }
+    unsigned int fails = atomic_load_explicit(&s_a2dp_open_fails, memory_order_acquire);
+    if (fails < S31_A2DP_OPEN_FAIL_RESTART ||
+        atomic_load_explicit(&s_hfp_service_state, memory_order_acquire) !=
+            ESP_HF_CLIENT_CONNECTION_STATE_SLC_CONNECTED ||
+        s_call_present || s_call_setup) {
+        return;
+    }
+    if (s_a2dp_fail_restarts >= S31_A2DP_OPEN_FAIL_RESTARTS_MAX) {
+        if (fails == S31_A2DP_OPEN_FAIL_RESTART) {
+            ESP_LOGW(TAG, "PHONELINK A2DP keeps failing; %u restarts for it already, not again",
+                     (unsigned)s_a2dp_fail_restarts);
+            atomic_fetch_add_explicit(&s_a2dp_open_fails, 1U, memory_order_relaxed); /* log once */
+        }
+        return;
+    }
+    uint32_t seen_age = s_music_seen_ms != 0U ? current_ms - s_music_seen_ms : UINT32_MAX;
+    bool playing = meta_phone_playing() || seen_age <= S31_FROZEN_MUSIC_LOOKBACK_MS;
+    uint32_t resume = frozen_resume_choice(current_ms, playing);
+    ++s_a2dp_fail_restarts;
+    atomic_fetch_add_explicit(&s_frozen_resets, 1U, memory_order_relaxed);
+    ESP_LOGW(TAG, "PHONELINK A2DP open failed %u times in a row with hands-free up; restarting "
+                  "for a clean stack (%u/%u, music %s)",
+             fails, (unsigned)s_a2dp_fail_restarts, (unsigned)S31_A2DP_OPEN_FAIL_RESTARTS_MAX,
+             resume == FROZEN_RESUME_PLAY ? "was playing; Play once the phone is back"
+                                          : "not playing");
+    frozen_link_restart(resume);
+}
+
 static void reconnect_worker(void *context)
 {
     uint32_t started_ms = now_ms();
@@ -1780,6 +1843,7 @@ static void reconnect_worker(void *context)
         }
         music_call_track(current_ms);
         lmp_drop_restart_check(current_ms); /* restarts the S31 after a 0x22 drop */
+        a2dp_open_fail_check(current_ms);   /* restarts it when A2DP keeps failing */
         frozen_link_check(current_ms);      /* restarts the S31 on a frozen link */
         if (force_recycle) {
             (void)recycle_bt_stack();
@@ -2132,6 +2196,12 @@ bool s31_bt_test_fault(const char *kind)
         atomic_store_explicit(&s_lmp_drop_playing, meta_phone_playing(), memory_order_relaxed);
         atomic_store_explicit(&s_lmp_drop_restart, true, memory_order_release);
         ESP_LOGW(TAG, "TEST: phone link drop with 0x22 simulated");
+        return true;
+    } else if (strcmp(kind, "a2dp_open_fail") == 0) {
+        /* As if A2DP opens had failed after the media config enough times in a row. */
+        atomic_store_explicit(&s_a2dp_open_fails, S31_A2DP_OPEN_FAIL_RESTART,
+                              memory_order_release);
+        ESP_LOGW(TAG, "TEST: %u A2DP open failures simulated", (unsigned)S31_A2DP_OPEN_FAIL_RESTART);
         return true;
     } else if (strcmp(kind, "frozen_calls") == 0) {
         /* A link frozen at a ring: a wheel hang-up times out, the check goes unanswered, and

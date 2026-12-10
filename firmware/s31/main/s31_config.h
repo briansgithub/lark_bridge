@@ -52,6 +52,12 @@ enum {
      * restart during a call, or this soon after one ended, resumes that music. */
     S31_FROZEN_MUSIC_LOOKBACK_MS = 5000,
     S31_FROZEN_CALL_RECENT_MS = 15000,
+    /* A2DP opens that get as far as the media config and then fail (BTA_AV_OPEN_EVT status 3)
+     * this many times in a row, with hands-free up and no call, restart the S31: Bluedroid kept
+     * state from a dropped link (car 2026-12-10 00:59: 18 failures in a row until a restart).
+     * At most this many such restarts in a row, until A2DP connects again. */
+    S31_A2DP_OPEN_FAIL_RESTART = 3,
+    S31_A2DP_OPEN_FAIL_RESTARTS_MAX = 2,
     /* L2CAP tries Create_Connection 6 times per page; a full page of 0x0b
      * ("connection exists") with no profile up means an orphaned ACL. */
     S31_BT_CONN_EXISTS_RECYCLE = 6,
