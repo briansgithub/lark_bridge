@@ -55,6 +55,12 @@ int main(void)
     CHECK(s31_reconnect_choose_profile(false, true, false, true, false, false) ==
           S31_RECONNECT_A2DP);
 
+    /* A call on -> no A2DP page (HFP pages still go out). */
+    CHECK(s31_reconnect_defer_for_call(S31_RECONNECT_A2DP, true) == S31_RECONNECT_NONE);
+    CHECK(s31_reconnect_defer_for_call(S31_RECONNECT_A2DP, false) == S31_RECONNECT_A2DP);
+    CHECK(s31_reconnect_defer_for_call(S31_RECONNECT_HFP, true) == S31_RECONNECT_HFP);
+    CHECK(s31_reconnect_defer_for_call(S31_RECONNECT_NONE, true) == S31_RECONNECT_NONE);
+
     /* Recycle predicate and wrap-safe cooldown. */
     CHECK(!s31_reconnect_should_recycle(0U, false, true));
     CHECK(!s31_reconnect_should_recycle(1U, false, true));

@@ -1811,6 +1811,7 @@ static void a2dp_open_fail_check(uint32_t current_ms)
 }
 
 static uint32_t s_reconnect_gate_logged = UINT32_MAX; /* reconnect worker only */
+static bool s_a2dp_call_wait_logged;                  /* reconnect worker only */
 
 static void reconnect_worker(void *context)
 {
@@ -2005,6 +2006,15 @@ static void reconnect_worker(void *context)
             if (!(hfp_up && a2dp_up) && (int32_t)(current_ms - next_attempt_ms) >= 0) {
                 s31_reconnect_target_t target = s31_reconnect_choose_profile(
                     hfp_up, hfp_down, a2dp_up, a2dp_down, hfp.pending || a2dp.pending, prefer_hfp);
+                bool call_on = s_call_present || s_call_setup;
+                s31_reconnect_target_t chosen = target;
+                target = s31_reconnect_defer_for_call(target, call_on);
+                if (target != chosen && !s_a2dp_call_wait_logged) {
+                    s_a2dp_call_wait_logged = true;
+                    ESP_LOGI(TAG, "A2DP reconnect waits until the call is over");
+                } else if (!call_on) {
+                    s_a2dp_call_wait_logged = false;
+                }
                 reconnect_profile_t *profile = NULL;
                 bool disconnected = false;
                 if (target == S31_RECONNECT_HFP) {
