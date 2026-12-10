@@ -1,6 +1,8 @@
 #include "output_sbc.h"
 #include "output_bluetooth.h"
 
+#include "bridge_double_play.h"
+
 #include "esp_a2dp_api.h"
 #include "esp_avrc_api.h"
 #include "esp_bt.h"
@@ -461,6 +463,8 @@ static void post_event(const bt_event_t *event) {
     }
 }
 
+static bridge_double_play_t s_double_play; /* car Play double press -> Pause */
+
 static bool supported_avrcp_key(uint8_t key_code) {
     switch (key_code) {
     case ESP_AVRC_PT_CMD_PLAY:
@@ -524,8 +528,14 @@ static void avrcp_callback(esp_avrc_tg_cb_event_t event, esp_avrc_tg_cb_param_t 
              * the paired Pixel press/release locally, eliminating a stuck-key
              * failure if UART or either board resets between edge packets. */
             if (parameter->psth_cmd.key_state == ESP_AVRC_PT_CMD_STATE_PRESSED) {
-                (void)output_control_send_avrcp(parameter->psth_cmd.key_code,
-                                                BRIDGE_KEY_TAP);
+                /* Only the AVRCP task touches s_double_play (passthrough and connection
+                 * events). */
+                uint8_t key = bridge_double_play_key(&s_double_play,
+                                                     parameter->psth_cmd.key_code, now_ms());
+                if (key != parameter->psth_cmd.key_code) {
+                    ESP_LOGI(TAG, "car Play pressed twice: sending Pause");
+                }
+                (void)output_control_send_avrcp(key, BRIDGE_KEY_TAP);
             }
         } else if (supported_avrcp_key(parameter->psth_cmd.key_code)) {
             ESP_LOGW(TAG, "ignoring AVRCP command from an unqualified output peer");
@@ -540,6 +550,9 @@ static void avrcp_callback(esp_avrc_tg_cb_event_t event, esp_avrc_tg_cb_param_t 
     case ESP_AVRC_TG_CONNECTION_STATE_EVT:
         avrcp_peer_update(parameter->conn_stat.connected, parameter->conn_stat.remote_bda);
         output_avrcp_meta_on_connection(parameter->conn_stat.connected);
+        if (parameter->conn_stat.connected) {
+            bridge_double_play_connected(&s_double_play, now_ms());
+        }
         if (parameter->conn_stat.connected &&
             !saved_peer_allows(parameter->conn_stat.remote_bda)) {
             ESP_LOGW(TAG, "rejecting AVRCP session from a non-selected output peer");
