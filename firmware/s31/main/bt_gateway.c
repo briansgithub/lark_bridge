@@ -1,6 +1,7 @@
 #include "bt_gateway.h"
 
 #include <stdatomic.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -2332,6 +2333,20 @@ bool s31_bt_test_fault(const char *kind)
         /* Reproduces a crash reboot (e.g. the controller sniff assert) for H-tests. */
         ESP_LOGW(TAG, "TEST: forced panic");
         abort();
+    } else if (strncmp(kind, "xapl:", 5) == 0) {
+        /* Phone-action channel probe: AT+XAPL=<text>,0 to the phone. Android passes vendor
+         * AT commands on to apps (VENDOR_SPECIFIC_HEADSET_EVENT); this checks what arrives. */
+        char text[64];
+        (void)snprintf(text, sizeof(text), "%s", kind + 5);
+        esp_err_t result = esp_hf_client_send_xapl(text, 0U);
+        ESP_LOGW(TAG, "TEST: AT+XAPL=%s,0 sent: %s", text, esp_err_to_name(result));
+        return true;
+    } else if (strncmp(kind, "accev:", 6) == 0) {
+        /* Same, with AT+IPHONEACCEV battery level 0-9 (Android shows it as the battery). */
+        unsigned level = (unsigned)strtoul(kind + 6, NULL, 10);
+        esp_err_t result = esp_hf_client_send_iphoneaccev(level > 9U ? 9U : level, false);
+        ESP_LOGW(TAG, "TEST: AT+IPHONEACCEV level %u sent: %s", level, esp_err_to_name(result));
+        return true;
     } else if (strcmp(kind, "avrcp_tap_stop") == 0) {
         command = ESP_AVRC_PT_CMD_STOP;
     } else if (strcmp(kind, "avrcp_tap_pause") == 0) {
