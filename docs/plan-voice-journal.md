@@ -1,8 +1,14 @@
 # Voice Journal: implementation plan (plan only, 2026-12-10)
 
+> **Numbering (12-11):** the journal moved to **555-0100** (start, action 00) and **555-0101** (end,
+> action 01, reserved: dialing it answers ERROR). The start and end go to the phone as `AT+XAPL`
+> only, with no `+IPHONEACCEV` battery level. 555-0102..0199 (including the old 0104/0105) are
+> ordinary actions configured in the phone app. Older numbers below are kept for history; read
+> 0104 as 0100 and 0105 as 0101.
+
 ## Summary
 
-The tag "Journal" dials 555-0104. The 32UE answers OK and shows the car a fake outgoing call that becomes
+The tag "Journal" dials 555-0100. The 32UE answers OK and shows the car a fake outgoing call that becomes
 active. It opens car SCO at once, which is what the old probe never did. The S31 brings up the phone's HFP
 and sends a "journal start" action (battery level 4). Tasker turns on Bluetooth voice. Android then opens
 SCO to the S31 as a *virtual call*, and Tasker records. The existing uplink chain (Lark > USB > car mic,
@@ -24,8 +30,8 @@ test faults `call_out` / `call_sco_open` / `call_active` and Tasker's Bluetooth 
 
 Sequence (numbers masked; T = seconds after the tag):
 
-1. Car -> 32UE: `ATD7325550104;`
-   - `bridge_call_action_number` would return 4. A new `bridge_call_journal_number()` is checked first.
+1. Car -> 32UE: `ATD7325550100;`
+   - `bridge_call_action_number` returns 0 (`BRIDGE_ACTION_JOURNAL`). A new `bridge_call_journal_number()` is checked first.
 2. 32UE -> car:
    - `OK`, then `+CIEV callsetup=2`;
    - open car SCO (`esp_hf_ag_audio_connect`, CVSD 8 kHz);
@@ -33,7 +39,7 @@ Sequence (numbers masked; T = seconds after the tag):
    - The car shows an active call with a timer and routes its mic and speaker to us.
 3. 32UE -> S31 (UART): `BRIDGE_CALL_CMD_JOURNAL start <session id>`.
 4. The S31 sets `journal=true`, so presence wants A2DP_HFP. The phone's HFP comes up on demand (T≈3–4).
-   Then the S31 sends `AT+XAPL=LB-ACTION-0004,0`, `+IPHONEACCEV 4`, and rest level 9 after 1.5 s.
+   Then the S31 sends `AT+XAPL=LB-ACTION-0000,0` (no battery level for the journal).
 5. Android raises BATTERY_LEVEL_CHANGED (expected 50%). Tasker profile **LB Journal**:
    - remember `%LBJ_START=%DATE %TIME`;
    - Bluetooth Voice **On** (AudioManager SCO / communication device);
@@ -46,7 +52,7 @@ Sequence (numbers masked; T = seconds after the tag):
 7. Brian talks. Downlink: the phone sends silence; the S31 forwards it to the car.
 8. Car hang-up tap -> `AT+CHUP` -> the 32UE answers OK, sends `+CIEV call=0`, closes car SCO, and sends
    `JOURNAL end` to the S31.
-9. The S31 sends `LB-ACTION-0005` and level 5 (expected 60%), then rest 9, and releases HFP after 6 s.
+9. The S31 sends `LB-ACTION-0001` (no battery level) and releases HFP after 6 s.
    - Tasker sees level 60 or `SCO disconnected`, whichever comes first.
    - It runs Stop Recording, then Bluetooth Voice **Off**, which ends the virtual call.
 10. Tasker transcribes the file (Termux whisper.cpp; cloud if Termux fails or there is no model). It then
@@ -60,9 +66,9 @@ Guards that keep other features unchanged:
   - the S31 does not forward it to the 32UE as a phone call;
   - it does not arm the music rule, the frozen-link "Play after call", or the ring-freeze restart;
   - the 32UE ignores phone call state while its journal call is up, even with call_fwd 1.
-- **Actions 01–03** keep the immediate ERROR path. **Action 05** is reserved (dialing 555-0105 answers
+- **Actions 01–03** keep the immediate ERROR path. **Action 01** is reserved (dialing 555-0101 answers
   ERROR and does nothing).
-- **Normal dials** follow the existing paths. Only 0104 changes behavior.
+- **Normal dials** follow the existing paths. Only 0100 changes behavior.
   - `car_button_walk.py --tags` used 555-0104 as its "plain dial" step. Move that step to 555-0109.
 - **Real incoming call during a journal:** the real call wins. The 32UE ends the fake call, sends
   `JOURNAL end (preempted)`, then presents the ring. Tasker saves the partial entry with "(cut off)".
@@ -211,13 +217,13 @@ Offline fallback:
 ## Test plan
 
 - **Host** (`host.sh`):
-  - `test_call.c`: the journal number matches 0104 in 7/10/11-digit and `+1` forms; 0101–0103 stay
-    actions; 0105 is reserved; other numbers pass through.
+  - `test_call.c`: the journal number matches 0100 in 7/10/11-digit and `+1` forms; 0102–0199 (including 0104/0105) stay
+    actions; 0101 is reserved; other numbers pass through.
   - A new `test_fake_call` case: the journal sequence order (callsetup 2 -> SCO -> call=1 -> callsetup 0),
     CHUP/timeout/preempt teardown.
   - `test_presence_policy.c`: `journal` holds HFP, releases after the hold, and does not count as idle.
 - **Bench** (rig Pi as the car, `e2e_journal.py` on machine1):
-  - `call car dial 9995550104`; the rig answers SCO; check OK, the indicator order, `JOURNAL ready`, the
+  - `call car dial 9995550100`; the rig answers SCO; check OK, the indicator order, `JOURNAL ready`, the
     beep, phone SCO up; play a script; `call car hangup`; check the end level, HFP release, and an entry
     in a **test** Doc.
   - Failure cases: phone Bluetooth off (`no_phone`), Tasker profile disabled (`no_sco`), phone BT toggled
