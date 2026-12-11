@@ -31,6 +31,7 @@ typedef enum {
     BRIDGE_CALL_CMD_VOICE_ON = 5, /* AT+BVRA=1 */
     BRIDGE_CALL_CMD_VOICE_OFF = 6,
     BRIDGE_CALL_CMD_DTMF = 7,     /* arg = one tone character */
+    BRIDGE_CALL_CMD_ACTION = 8,   /* arg = action number "0".."99": a phone action, no call */
 } bridge_call_cmd_kind_t;
 
 typedef enum {
@@ -89,6 +90,11 @@ bool bridge_call_state_decode(const uint8_t *payload, size_t length, bridge_call
  * American number is ignored on both sides. Emergency numbers are always refused,
  * even when allowed. Release images do not call this. */
 bool bridge_call_dial_allowed(const char *number, const char *allowed, bool fictional_ok);
+
+/* Phone-action numbers: a car dial of 555-01NN (fictional; 7 digits, or 10 with any area
+ * code, optional "+1"/"1") is the action NN, never a call. Returns NN (0..99), or -1 for any
+ * other number. */
+int bridge_call_action_number(const char *number);
 
 /* Masks a number for logs: "len=10 last2=47". */
 void bridge_call_mask(const char *number, char *out, size_t capacity);

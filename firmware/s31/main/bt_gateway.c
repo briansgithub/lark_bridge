@@ -598,6 +598,45 @@ static void call_at_response(esp_hf_at_response_code_t code, esp_hf_cme_err_t cm
     }
 }
 
+/* Phone actions (car voice tag 555-01NN -> the 32UE -> here). Android hands both AT commands
+ * to apps: AT+XAPL=LB-ACTION-NN,0 as VENDOR_SPECIFIC_HEADSET_EVENT (category companyid.76,
+ * which Tasker's Intent Received cannot match), and AT+IPHONEACCEV level as
+ * BATTERY_LEVEL_CHANGED (Tasker can). A level repeated unchanged is not broadcast, so actions
+ * 0..8 send their level and, S31_ACTION_REST_MS later, the rest level 9. */
+#define S31_ACTION_LEVELS 9U  /* actions 0..8 have a battery level; 9 is the rest level */
+#define S31_ACTION_REST_LEVEL 9U
+#define S31_ACTION_REST_MS 1500U
+static _Atomic uint32_t s_action_rest_ms; /* 0: no rest level due */
+
+static esp_err_t phone_action(const char *arg)
+{
+    unsigned action = (unsigned)strtoul(arg, NULL, 10);
+    char text[24];
+    (void)snprintf(text, sizeof(text), "LB-ACTION-%02u", action);
+    esp_err_t result = esp_hf_client_send_xapl(text, 0U);
+    if (result == ESP_OK && action < S31_ACTION_LEVELS) {
+        result = esp_hf_client_send_iphoneaccev(action, false);
+        atomic_store_explicit(&s_action_rest_ms, (now_ms() + S31_ACTION_REST_MS) | 1U,
+                              memory_order_release);
+    }
+    ESP_LOGI(TAG, "PHONEACTION %u: AT+XAPL=%s%s: %s", action, text,
+             action < S31_ACTION_LEVELS ? " + battery level" : " (no battery level)",
+             esp_err_to_name(result));
+    return result;
+}
+
+/* Worker tick: the rest level after an action, so the next one is a change again. */
+static void phone_action_rest(uint32_t current_ms)
+{
+    uint32_t due = atomic_load_explicit(&s_action_rest_ms, memory_order_acquire);
+    if (due == 0U || (int32_t)(current_ms - due) < 0) {
+        return;
+    }
+    atomic_store_explicit(&s_action_rest_ms, 0U, memory_order_release);
+    esp_err_t result = esp_hf_client_send_iphoneaccev(S31_ACTION_REST_LEVEL, false);
+    ESP_LOGI(TAG, "PHONEACTION rest level %u: %s", S31_ACTION_REST_LEVEL, esp_err_to_name(result));
+}
+
 esp_err_t s31_bt_call_command(const bridge_call_command_t *command)
 {
     if (command == NULL) {
@@ -660,6 +699,9 @@ esp_err_t s31_bt_call_command(const bridge_call_command_t *command)
             break;
         case BRIDGE_CALL_CMD_DTMF:
             result = esp_hf_client_send_dtmf(command->arg[0]);
+            break;
+        case BRIDGE_CALL_CMD_ACTION:
+            result = phone_action(command->arg);
             break;
         default:
             return ESP_ERR_INVALID_ARG;
@@ -1899,6 +1941,7 @@ static void reconnect_worker(void *context)
             force_recycle = true;
         }
         music_call_track(current_ms);
+        phone_action_rest(current_ms);
         lmp_drop_restart_check(current_ms); /* restarts the S31 after a 0x22 drop */
         a2dp_open_fail_check(current_ms);   /* restarts it when A2DP keeps failing */
         frozen_link_check(current_ms);      /* restarts the S31 on a frozen link */

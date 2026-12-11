@@ -178,6 +178,9 @@ static bool car_wants_sco(void)
 #if CONFIG_LARKBRIDGE_TEST_IMAGE
 static atomic_bool s_sco_keep;
 #endif
+/* What a phone-action dial (555-01NN) answers the car: ERROR (default, no call ever starts)
+ * or OK (test images: `fault action_reply_ok`, to see how the car shows it). */
+static atomic_bool s_action_reply_ok;
 
 static bool sco_keep(void)
 {
@@ -693,6 +696,12 @@ bool output_hfp_ag_test_fault(const char *kind)
         ESP_LOGW(TAG, "CARCALL car %s without a phone", kind[5] == 'h' ? "kept" : "released as usual");
         return true;
     }
+    if (strcmp(kind, "action_reply_ok") == 0 || strcmp(kind, "action_reply_error") == 0) {
+        atomic_store(&s_action_reply_ok, kind[13] == 'o');
+        ESP_LOGW(TAG, "CARACTION car dials of 555-01NN will be answered %s",
+                 kind[13] == 'o' ? "OK" : "ERROR");
+        return true;
+    }
     if (strncmp(kind, "esco_", 5U) == 0) {
         return output_bt_role_test_esco(kind + 5);
     }
@@ -745,8 +754,26 @@ bool output_hfp_ag_probe_holds_car(void)
 
 /* ---- Car commands (from the HFP callback, or `call car ...` in test images). */
 
+/* A car dial of 555-01NN (a stored voice tag) is phone action NN: it goes to the S31 as an
+ * action, the car's dial is answered at once, and no call starts, whatever call_fwd says. */
+static void on_car_action(int action)
+{
+    char arg[4];
+    (void)snprintf(arg, sizeof(arg), "%d", action);
+    bool ok = atomic_load(&s_action_reply_ok);
+    respond_dial(ok, "phone action, no call");
+    bool sent = forward(BRIDGE_CALL_CMD_ACTION, arg, NULL);
+    ESP_LOGI(TAG, "CARACTION %d from a car dial: %s", action,
+             sent ? "sent to the S31" : "NOT sent (no S31 link)");
+}
+
 static void on_car_dial(const char *number, bool redial, bool memory)
 {
+    int action = redial || memory ? -1 : bridge_call_action_number(number);
+    if (action >= 0) {
+        on_car_action(action);
+        return;
+    }
     if (output_hfp_ag_call_fwd()) {
         if (memory) {
             respond_dial(false, "memory dial not supported");
