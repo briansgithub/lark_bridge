@@ -39,7 +39,10 @@ final class CommandMap {
         }
 
         String what() {
-            if (isFixed(n)) return n == J.ACTION_JOURNAL ? "voice journal (built in)" : "ends a journal (reserved)";
+            if (isFixed(n)) {
+                return n == J.ACTION_JOURNAL ? "voice journal (built in)"
+                        : n == J.ACTION_PLAN ? "plan to Neon Relay (built in)" : "ends a journal (reserved)";
+            }
             if (task.isEmpty()) return "no task";
             return task + (term.isEmpty() ? "" : " (" + term + ")");
         }
@@ -48,7 +51,7 @@ final class CommandMap {
     private CommandMap() {}
 
     static boolean isFixed(int n) {
-        return n == J.ACTION_JOURNAL || n == J.ACTION_JOURNAL_END;
+        return n == J.ACTION_JOURNAL || n == J.ACTION_JOURNAL_END || n == J.ACTION_PLAN;
     }
 
     static String two(int n) {
@@ -113,9 +116,9 @@ final class CommandMap {
 
     private static List<Cmd> defaults() {
         List<Cmd> l = new ArrayList<>();
-        l.add(new Cmd(2, "Quiet Mode", "", ""));
         l.add(new Cmd(3, "Status Report", "", ""));
         l.add(new Cmd(4, "Lantern", "", ""));
+        l.add(new Cmd(5, "Quiet Mode", "", ""));
         l.add(new Cmd(6, "Hotspot On", "Hotspot On", ""));
         l.add(new Cmd(7, "Hotspot Off", "Hotspot Off", ""));
         l.add(new Cmd(8, "Cheapest Gas", "Cheapest Gas", ""));
@@ -126,19 +129,21 @@ final class CommandMap {
         return l;
     }
 
-    /* Layout of the saved map. 1: the journal was 04/05. 2: the journal is 00/01. */
-    private static final int LAYOUT = 2;
+    /* Layout of the saved map. 1: the journal was 04/05. 2: the journal is 00/01. 3: 02 is the
+     * built-in Plan tag. */
+    private static final int LAYOUT = 3;
 
     /**
      * Layout 1 -> 2: entries saved at 00/01 (now the journal's) move to 04/05 (the journal's old
      * numbers: 01 -> 04, 00 -> 05) when free. One that cannot move is logged and kept in the
      * "commands_dropped" setting, never lost silently. The old JSON stays in "commands_v1".
+     * Layout 2 -> 3: an entry at 02 (now the Plan tag; Quiet Mode by default) moves to 05.
      */
-    private static void migrate(Context ctx, String raw) {
+    private static void migrate(Context ctx, String raw, int layout) {
         JSONObject dropped = new JSONObject();
         try {
             JSONObject o = new JSONObject(raw);
-            int[][] moves = {{1, 4}, {0, 5}};
+            int[][] moves = layout < 2 ? new int[][] {{1, 4}, {0, 5}, {2, 5}} : new int[][] {{2, 5}};
             for (int[] m : moves) {
                 String from = String.valueOf(m[0]);
                 String to = String.valueOf(m[1]);
@@ -156,7 +161,7 @@ final class CommandMap {
                 }
             }
             android.content.SharedPreferences.Editor ed = J.prefs(ctx).edit()
-                    .putString("commands_v1", raw).putString("commands", o.toString());
+                    .putString("commands_v" + layout, raw).putString("commands", o.toString());
             if (dropped.length() > 0) ed.putString("commands_dropped", dropped.toString());
             ed.putInt("commands_layout", LAYOUT).commit();
         } catch (JSONException e) {
@@ -166,12 +171,13 @@ final class CommandMap {
 
     /** All configured numbers plus the two fixed ones, sorted. */
     static synchronized List<Cmd> load(Context ctx) {
-        if (J.prefs(ctx).getInt("commands_layout", 1) < LAYOUT) {
+        int layout = J.prefs(ctx).getInt("commands_layout", 1);
+        if (layout < LAYOUT) {
             String old = J.prefs(ctx).getString("commands", null);
             if (old == null) {
                 J.prefs(ctx).edit().putInt("commands_layout", LAYOUT).commit();
             } else {
-                migrate(ctx, old);
+                migrate(ctx, old, layout);
             }
         }
         String raw = J.prefs(ctx).getString("commands", null);
@@ -195,6 +201,7 @@ final class CommandMap {
         l.removeIf(c -> isFixed(c.n));
         l.add(new Cmd(J.ACTION_JOURNAL, "Journal", "", ""));
         l.add(new Cmd(J.ACTION_JOURNAL_END, "Journal End (reserved)", "", ""));
+        l.add(new Cmd(J.ACTION_PLAN, "Plan", "", ""));
         l.sort((a, b) -> Integer.compare(a.n, b.n));
         return l;
     }

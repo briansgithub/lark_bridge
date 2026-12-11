@@ -53,6 +53,14 @@ public final class PlanTagTest {
         payload("", null);
         payload(null, null);
 
+        // The car's Plan tag (555-0102): every word is the plan, minus a spoken "plan".
+        eq("pack the tent and stove", PlanTag.payload("pack the tent and stove", true), "plan tag, untagged speech");
+        eq("pack the tent", PlanTag.payload("Plan, pack the tent", true), "plan tag, spoken tag");
+        eq("planet nine talk", PlanTag.payload(" planet nine talk ", true), "plan tag, planet");
+        eq("", PlanTag.payload("Plan", true), "plan tag, bare word");
+        eq("", PlanTag.payload("  ", true), "plan tag, blank");
+        eq(null, PlanTag.payload(null, true), "plan tag, null");
+        eq(null, PlanTag.payload("pack the tent", false), "no plan tag");
         is(true, PlanTag.routesToNeonRelay("Plan, fix the reconnect"), "routes a tagged plan");
         is(false, PlanTag.routesToNeonRelay("Plan"), "bare tag goes to the Doc");
         is(false, PlanTag.routesToNeonRelay("Picked up milk and eggs"), "normal entry goes to the Doc");

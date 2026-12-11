@@ -17,6 +17,7 @@ final class J {
     static final String TAG = "LBJournal";
     static final int ACTION_JOURNAL = 0;     /* car voice tag 555-0100 */
     static final int ACTION_JOURNAL_END = 1; /* the car's hang-up; 555-0101 is reserved */
+    static final int ACTION_PLAN = 2;        /* car voice tag 555-0102: recorded like a journal, sent to Neon Relay */
     /** Actions other than the journal's go to Tasker as this broadcast, extra "action" (int). */
     static final String RELAY_ACTION = "dev.larkbridge.journal.ACTION";
     /** Mapped actions also run a Tasker task through Brian's "Car Cmd Remote" profile

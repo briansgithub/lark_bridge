@@ -24,12 +24,13 @@ Other actions (voice tags 555-01NN) are relayed as the broadcast `dev.larkbridge
 each has a name (the contact "NN Name"), an optional Tasker task and an optional term, run through
 the "Car Cmd Remote" profile (`brian.carcmd.RUN`, string extras `task` and `term`). "Sync contacts"
 creates or renames the (area) 555-01NN contacts in the phone's Google account; it never deletes
-(a removed number's contact becomes "NN Unassigned"). 00 (journal) and 01 (its end) are fixed by
-the bridge firmware; 02-99 are free. Defaults: 02 Quiet Mode, 03 Status Report, 04 Lantern (no task:
-the old Tasker battery-level profiles), 06 Hotspot On, 07 Hotspot Off, 08 Cheapest Gas, 09 Navigate Home,
+(a removed number's contact becomes "NN Unassigned"). 00 (journal), 01 (its end) and 02 (Plan: recorded
+like the journal, sent to Neon Relay instead of the Doc) are fixed by the bridge firmware; 03-99 are
+free. Defaults: 03 Status Report, 04 Lantern (no task: the old Tasker battery-level profiles),
+05 Quiet Mode, 06 Hotspot On, 07 Hotspot Off, 08 Cheapest Gas, 09 Navigate Home,
 10 Navigate Nearest (dunkin), 11 Navigate Nearest (wawa), 12 Play Liked Music. A map saved before the journal moved from 04/05 to 00/01 is migrated
 once: 01 moves to 04 (00 to 05) if free, else it is logged (`commands_migrate_dropped`) and kept
-in the `commands_dropped` setting.
+in the `commands_dropped` setting. A map saved before 02 became the Plan tag moves its 02 to 05 the same way.
 
 ## "Plan" entries go to Neon Relay
 

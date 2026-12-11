@@ -527,8 +527,8 @@ static void journal_fail_soon(const char *why)
     }
 }
 
-/* The car dialled the journal tag. */
-static void on_car_journal(const char *number)
+/* The car dialled the journal tag or the Plan tag (action: the start sent to the S31). */
+static void on_car_journal(const char *number, int action)
 {
     esp_bd_addr_t peer;
     if (!slc_peer(peer)) {
@@ -547,15 +547,16 @@ static void on_car_journal(const char *number)
     s_journal_end_at_ms = 0U;
     snprintf(s_journal_number, sizeof(s_journal_number), "%s", number != NULL ? number : "");
     portEXIT_CRITICAL(&s_car_mux);
-    respond_dial(true, "voice journal");
+    respond_dial(true, action == BRIDGE_ACTION_PLAN ? "voice plan" : "voice journal");
     car_set(FAKE_CALL_DIALING, false, s_journal_number, "journal");
     car_set(FAKE_CALL_ALERTING, false, s_journal_number, "journal");
     uint8_t id = 0U;
-    journal_send(BRIDGE_ACTION_JOURNAL, &id);
+    journal_send(action, &id);
     portENTER_CRITICAL(&s_car_mux);
     s_journal_id = id;
     portEXIT_CRITICAL(&s_car_mux);
-    ESP_LOGI(TAG, "JOURNAL start (id=%u)%s", id, id != 0U ? "" : ": NOT sent (no S31 link)");
+    ESP_LOGI(TAG, "JOURNAL start (action %d, id=%u)%s", action, id,
+             id != 0U ? "" : ": NOT sent (no S31 link)");
     if (id == 0U) {
         journal_fail_soon("no S31 link");
     }
@@ -959,8 +960,8 @@ static void on_car_action(int action)
 static void on_car_dial(const char *number, bool redial, bool memory)
 {
     int action = redial || memory ? -1 : bridge_call_action_number(number);
-    if (action == BRIDGE_ACTION_JOURNAL) {
-        on_car_journal(number);
+    if (bridge_call_action_records(action)) {
+        on_car_journal(number, action);
         return;
     }
     if (action == BRIDGE_ACTION_JOURNAL_END || journal_active()) {

@@ -633,6 +633,7 @@ static atomic_bool s_journal;            /* a session is on */
 static atomic_bool s_journal_live;       /* the phone answered the start */
 static atomic_bool s_journal_sco;        /* the phone's audio link came up in this session */
 static _Atomic uint32_t s_journal_id;    /* the output's command id of the start */
+static _Atomic uint32_t s_journal_action; /* the start: BRIDGE_ACTION_JOURNAL or _PLAN */
 static _Atomic uint32_t s_journal_sco_deadline_ms;
 static _Atomic uint32_t s_journal_end_ms; /* 0, or when the last session ended */
 /* The speak-now beep waits until the car's call audio is open: the output shows the car the call
@@ -657,7 +658,7 @@ static void phone_action_tone(bool ok)
 /* Whether an action also goes out as a battery level (see above). */
 static bool phone_action_has_level(unsigned action)
 {
-    return action < S31_ACTION_LEVELS && action != BRIDGE_ACTION_JOURNAL &&
+    return action < S31_ACTION_LEVELS && !bridge_call_action_records((int)action) &&
            action != BRIDGE_ACTION_JOURNAL_END;
 }
 
@@ -747,7 +748,8 @@ static bool journal_masks_calls(uint32_t current_ms)
 static esp_err_t phone_action_request(const bridge_call_command_t *command)
 {
     unsigned action = (unsigned)strtoul(command->arg, NULL, 10);
-    if (action == BRIDGE_ACTION_JOURNAL) {
+    if (bridge_call_action_records((int)action)) {
+        atomic_store_explicit(&s_journal_action, action, memory_order_release);
         atomic_store_explicit(&s_journal_live, false, memory_order_release);
         atomic_store_explicit(&s_journal_sco, false, memory_order_release);
         atomic_store_explicit(&s_journal_id, command->id, memory_order_release);
@@ -755,11 +757,11 @@ static esp_err_t phone_action_request(const bridge_call_command_t *command)
         atomic_store_explicit(&s_journal_beep_at_ms, 0U, memory_order_release);
         atomic_store_explicit(&s_journal_start_ms, now_ms(), memory_order_release);
         atomic_store_explicit(&s_journal, true, memory_order_release);
-        ESP_LOGI(TAG, "JOURNAL start (id=%u)", command->id);
+        ESP_LOGI(TAG, "JOURNAL start (action %u, id=%u)", action, command->id);
     } else if (action == BRIDGE_ACTION_JOURNAL_END) {
         bool was = atomic_exchange_explicit(&s_journal, false, memory_order_acq_rel);
         atomic_store_explicit(&s_journal_end_ms, now_ms() | 1U, memory_order_release);
-        uint32_t expected = BRIDGE_ACTION_JOURNAL + 1U;
+        uint32_t expected = atomic_load_explicit(&s_journal_action, memory_order_acquire) + 1U;
         bool unsent = atomic_compare_exchange_strong(&s_action_pending, &expected, 0U);
         ESP_LOGI(TAG, "JOURNAL end from the car (id=%u)%s%s", command->id,
                  was ? "" : " (no session here)", unsent ? ": the start never reached the phone" : "");
@@ -814,7 +816,7 @@ static void phone_action_tick(uint32_t current_ms)
             atomic_store_explicit(&s_action_pending, 0U, memory_order_release);
             ESP_LOGW(TAG, "PHONEACTION %u dropped: no phone hands-free link in %u s", pending - 1U,
                      S31_ACTION_WAIT_MS / 1000U);
-            if (pending - 1U == BRIDGE_ACTION_JOURNAL) {
+            if (bridge_call_action_records((int)(pending - 1U))) {
                 journal_fail(BRIDGE_CALL_RESULT_NO_PHONE, "no phone hands-free link", false);
             } else {
                 phone_action_tone(false);
@@ -1261,7 +1263,7 @@ static void hfp_callback(esp_hf_client_cb_event_t event, esp_hf_client_cb_param_
             bool ok = parameter->at_response.code == ESP_HF_AT_RESPONSE_CODE_OK;
             unsigned last = atomic_load_explicit(&s_action_last, memory_order_acquire);
             ESP_LOGI(TAG, "PHONEACTION phone answered %s", ok ? "OK" : "ERROR");
-            if (last == BRIDGE_ACTION_JOURNAL) {
+            if (bridge_call_action_records((int)last)) {
                 if (!ok) {
                     journal_fail(BRIDGE_CALL_RESULT_ERROR, "the phone answered ERROR", false);
                 } else if (atomic_load_explicit(&s_journal, memory_order_acquire)) {
