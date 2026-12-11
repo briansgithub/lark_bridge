@@ -51,6 +51,7 @@ static void presence_task(void *context)
              * without the phone's call indicators; open SCO counts as a call. */
             .call_active = gateway.session.call_active || bt.hfp_audio_connected,
             .now_ms = now_ms(),
+            .car_calls = s31_link_output_call_fwd(),
         };
 #if CONFIG_LARKBRIDGE_TEST_IMAGE
         if (s_test_mic >= 0) {
@@ -59,11 +60,13 @@ static void presence_task(void *context)
 #endif
         bool car_before;
         bool mic_before;
+        bool calls_before;
         uint32_t events;
         s31_presence_t after;
         portENTER_CRITICAL(&s_mux);
         car_before = s_model.car_present;
         mic_before = s_model.mic_live;
+        calls_before = s_model.car_calls;
         events = s31_presence_update(&s_model, &in);
         if (events & S31_PRESENCE_EV_WANTED_CHANGED) {
             ++s_changes;
@@ -71,9 +74,10 @@ static void presence_task(void *context)
         after = s_model;
         portEXIT_CRITICAL(&s_mux);
 
-        if (after.car_present != car_before || after.mic_live != mic_before) {
-            ESP_LOGI(TAG, "car %s, mic %s", after.car_present ? "present" : "absent",
-                     after.mic_live ? "live" : "off");
+        if (after.car_present != car_before || after.mic_live != mic_before ||
+            after.car_calls != calls_before) {
+            ESP_LOGI(TAG, "car %s, mic %s%s", after.car_present ? "present" : "absent",
+                     after.mic_live ? "live" : "off", after.car_calls ? ", car runs calls" : "");
         }
         if (events & S31_PRESENCE_EV_GRACE_START) {
             bool beep = !s_beeped || (uint32_t)(in.now_ms - s_last_beep_ms) >=
@@ -125,6 +129,7 @@ void s31_presence_get_stats(s31_presence_stats_t *stats)
     stats->mic_live = s_model.mic_live;
     stats->mic_signal = s_model.mic_raw;
     stats->in_call = s_model.in_call;
+    stats->car_calls = s_model.car_calls;
     stats->rearm_pending = s_model.rearm_pending;
     stats->slow_return = s_model.slow_return;
     stats->wanted = s_model.wanted;

@@ -11,5 +11,6 @@ idf_component_register(
         "src/bridge_console.c"
         "src/bridge_tap.c"
         "src/bridge_meta.c"
+        "src/bridge_call.c"
     INCLUDE_DIRS "include"
 )

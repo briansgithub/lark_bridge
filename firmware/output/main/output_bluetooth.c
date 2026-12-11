@@ -373,6 +373,9 @@ static bool test_heap_squeeze(bool squeeze) {
 }
 
 bool output_bluetooth_test_fault(const char *kind) {
+    if (strncmp(kind, "call_", 5U) == 0) {
+        return output_hfp_ag_test_fault(kind);
+    }
     if (strcmp(kind, "heap_squeeze") == 0 || strcmp(kind, "heap_release") == 0) {
         return test_heap_squeeze(kind[5] == 's');
     }
@@ -453,6 +456,11 @@ static void configure_avrcp_filter(void) {
                 ESP_AVRC_BIT_MASK_OP_SET, &supported, desired[index]);
         }
     }
+#if CONFIG_LARKBRIDGE_TEST_IMAGE
+    /* Car call-button probe: accept every key the stack allows, so keys the
+     * bridge does not forward still reach avrcp_callback and get logged. */
+    supported = allowed;
+#endif
     if (esp_avrc_tg_set_psth_cmd_filter(ESP_AVRC_PSTH_FILTER_SUPPORTED_CMD, &supported) !=
         ESP_OK) {
         ESP_LOGE(TAG, "cannot set AVRCP passthrough filter");
@@ -465,6 +473,10 @@ static void avrcp_callback(esp_avrc_tg_cb_event_t event, esp_avrc_tg_cb_param_t 
     }
     switch (event) {
     case ESP_AVRC_TG_PASSTHROUGH_CMD_EVT:
+        ESP_LOGI(TAG, "CARBTN avrcp key=0x%02x %s%s", parameter->psth_cmd.key_code,
+                 parameter->psth_cmd.key_state == ESP_AVRC_PT_CMD_STATE_PRESSED ? "press"
+                                                                                : "release",
+                 supported_avrcp_key(parameter->psth_cmd.key_code) ? "" : " (not forwarded)");
         if (supported_avrcp_key(parameter->psth_cmd.key_code) &&
             avrcp_forwarding_allowed()) {
             /* Forward one atomic tap on the car's press edge. The S31 emits
@@ -1509,7 +1521,8 @@ static void bluetooth_worker(void *context) {
         }
         bool was_released = s_car_release.released;
         output_car_release_step(&s_car_release, current_ms,
-                                !pairing_open() && output_control_phone_absent(),
+                                !pairing_open() && output_control_phone_absent() &&
+                                    !output_hfp_ag_probe_holds_car(),
                                 s_state == BT_STATE_CONNECTED || output_hfp_ag_slc_up());
         atomic_store_explicit(&s_car_released_for_phone, s_car_release.released,
                               memory_order_release);

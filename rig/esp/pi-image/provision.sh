@@ -10,8 +10,8 @@
 #
 # Options:
 #   --dry-run          report every change, make none (no root needed)
-#   --bt-addr ADDR     onboard controller address to pin, or "auto" to detect the one
-#                      that is not on USB. Kept from rig.conf when omitted.
+#   --bt-addr ADDR     controller address to pin (the USB-BT500), or "auto" to detect
+#                      the single USB controller. Kept from rig.conf when omitted.
 #   --ssh-key FILE     public key(s) to add to the rig user's authorized_keys
 #   --user NAME        rig user (default: $SUDO_USER, else admin)
 #   --hostname NAME    default larkbridge-rig (never "larkbridge", the product name)
@@ -245,16 +245,19 @@ else
   die "refusing to disable SSH password login: $AUTH_KEYS has no key. Pass --ssh-key FILE."
 fi
 
-# ---------------------------------------------------------------- 6. Bluetooth: onboard only
+# ---------------------------------------------------------------- 6. Bluetooth: the USB-BT500
+# Since 2026-12-07 the fake car is the USB-BT500 (btusb): it carries SCO over HCI, so the rig
+# can record call audio, and it has none of the onboard UART radio's frame-reassembly errors
+# that lost HFP lines. bt-pin.sh powers off and rfkill-blocks the onboard BCM43438.
 
 CONF_DEST=/etc/larkbridge-rig/rig.conf
 BT_ADDR="$(conf_get "$R$CONF_DEST" RIG_BT_ADDR)"
 
-detect_onboard() {
+detect_usb() {
   local idx addr dev found=()
   while read -r idx addr; do
     dev="$(readlink -f "/sys/class/bluetooth/$idx/device" 2>/dev/null || true)"
-    case "$dev" in */usb*|'') ;; *) found+=("$addr") ;; esac
+    case "$dev" in */usb*) found+=("$addr") ;; *) ;; esac
   done < <(bt_controllers || true)
   [ "${#found[@]}" = 1 ] || return 1
   printf '%s\n' "${found[0]}"
@@ -264,15 +267,20 @@ case "$BT_ADDR_ARG" in
   '') ;;
   auto)
     [ "$LIVE" = 1 ] || die "--bt-addr auto needs the live system; pass an address with --files-only"
-    BT_ADDR="$(detect_onboard)" || die "could not detect exactly one non-USB controller; pass --bt-addr ADDR (see README read-only checklist)"
-    info "detected onboard controller $BT_ADDR" ;;
+    BT_ADDR="$(detect_usb)" || die "could not detect exactly one USB controller (is the USB-BT500 plugged in?); pass --bt-addr ADDR"
+    info "detected USB controller $BT_ADDR" ;;
   *)
     BT_ADDR="$(printf '%s' "$BT_ADDR_ARG" | tr '[:lower:]' '[:upper:]')"
     is_bdaddr "$BT_ADDR" || die "--bt-addr $BT_ADDR_ARG is not a Bluetooth address" ;;
 esac
-[ -n "$BT_ADDR" ] || warn "no onboard controller address yet: larkbridge-rig-bt-pin.service will fail until you re-run with --bt-addr"
+[ -n "$BT_ADDR" ] || warn "no controller address yet: larkbridge-rig-bt-pin.service will fail until you re-run with --bt-addr"
 
-put_file "$HERE/files/70-larkbridge-rig-no-usb-bt.rules" /etc/udev/rules.d/70-larkbridge-rig-no-usb-bt.rules 0644
+# Older images de-authorized every USB Bluetooth interface so the onboard radio was the car.
+OLD_RULE=/etc/udev/rules.d/70-larkbridge-rig-no-usb-bt.rules
+if [ -e "$R$OLD_RULE" ]; then
+  CHANGES=$((CHANGES + 1))
+  if [ "$DRY_RUN" = 1 ]; then log "would remove $OLD_RULE"; else rm -f -- "$R$OLD_RULE"; log "removed $OLD_RULE"; fi
+fi
 # Class 0x000420: major Audio/Video, minor Car audio (BlueZ adds the service bits).
 # BR/EDR only: the 32UE is a classic A2DP source, and LE would only add radio traffic.
 [ -f "$R/etc/bluetooth/main.conf" ] || [ "$LIVE" = 0 ] || die "missing /etc/bluetooth/main.conf (is bluez installed?)"
@@ -312,6 +320,8 @@ for unit in larkbridge-rig-bt-pin.service larkbridge-rig-pico-idle.service; do
   put_file "$HERE/files/$unit" "/etc/systemd/system/$unit" 0644
   put_link "/etc/systemd/system/$unit" "/etc/systemd/system/multi-user.target.wants/$unit"
 done
+# bluetoothd start (not only boot) also starts the pin: see PartOf= in the unit.
+put_link /etc/systemd/system/larkbridge-rig-bt-pin.service   /etc/systemd/system/bluetooth.service.wants/larkbridge-rig-bt-pin.service
 
 {
   printf '# larkbridge-rig configuration, written by provision.sh. Edit, then re-run it.\n'

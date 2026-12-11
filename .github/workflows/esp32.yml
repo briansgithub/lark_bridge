@@ -63,6 +63,39 @@ jobs:
             firmware/output/dependencies.lock
             firmware/toolchain.lock.json
 
+  output-test:
+    name: ESP32 output test image / IDF v6.0.2
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Build output test image (sdkconfig.test overlay)
+        uses: espressif/esp-idf-ci-action@9d38657f3d789ca759b2b37aaf5ceffbc42c4f0d # v1
+        with:
+          esp_idf_version: v6.0.2
+          target: esp32
+          path: firmware/output
+          command: >-
+            test "$(git -C "$IDF_PATH" rev-parse HEAD)" =
+            "7101770dc6db2667b3c477cc31365dd1acd6db4e" &&
+            export LARKBRIDGE_IMAGE_KIND=test &&
+            PROJECT_VER="$(git rev-parse --short=12 HEAD)-test" &&
+            idf.py -D PROJECT_VER="$PROJECT_VER"
+            -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.test" set-target esp32 &&
+            idf.py build && idf.py size &&
+            python ../tools/build_manifest.py output
+      - name: Archive test flash bundle
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: larkbridge-output-esp32-test
+          if-no-files-found: error
+          path: |
+            firmware/output/build/**/*.bin
+            firmware/output/build/*.elf
+            firmware/output/build/flasher_args.json
+            firmware/output/build/flash_args
+            firmware/output/build/larkbridge-build-manifest.json
+            firmware/output/sdkconfig
+
   s31:
     name: ESP32-S31 gateway / IDF v6.1-rc1
     runs-on: ubuntu-latest

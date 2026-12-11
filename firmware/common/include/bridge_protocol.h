@@ -23,8 +23,15 @@ typedef enum {
     /* Best-effort AVRCP now-playing metadata, S31 -> output (bridge_meta.h).
      * Sent only to an output whose HELLO advertises BRIDGE_CAP_MEDIA_META, so
      * an older output image never sees an unknown type. Never ACKed. */
-    BRIDGE_MESSAGE_MEDIA_META = 8
+    BRIDGE_MESSAGE_MEDIA_META = 8,
+    /* Call control (bridge_call.h), only between peers that both advertise
+     * BRIDGE_CAP_CALL_CONTROL. CALL_COMMAND is reliable; the others are not. */
+    BRIDGE_MESSAGE_CALL_COMMAND = 9,
+    BRIDGE_MESSAGE_CALL_RESULT = 10,
+    BRIDGE_MESSAGE_CALL_STATE = 11
 } bridge_message_type_t;
+
+#define BRIDGE_MESSAGE_LAST BRIDGE_MESSAGE_CALL_STATE
 
 typedef struct {
     uint8_t version;

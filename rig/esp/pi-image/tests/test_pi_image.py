@@ -110,7 +110,7 @@ class ProvisionTests(unittest.TestCase):
         self.assertIn("a2dp_sink", (r / "etc/wireplumber/wireplumber.conf.d/"
                                     "50-larkbridge-fake-car.conf").read_text())
         self.assertTrue((r / "etc/pipewire/pipewire.conf.d/50-larkbridge-fake-car.conf").is_file())
-        self.assertTrue((r / "etc/udev/rules.d/70-larkbridge-rig-no-usb-bt.rules").is_file())
+        self.assertFalse((r / "etc/udev/rules.d/70-larkbridge-rig-no-usb-bt.rules").exists())
         self.assertEqual((r / "etc/tmpfiles.d/larkbridge-rig.conf").read_text(),
                          "f /run/larkbridge-rig.lease 0664 admin admin -\n")
         self.assertEqual(os.readlink(r / "usr/local/bin/rig-lease"),
@@ -119,6 +119,10 @@ class ProvisionTests(unittest.TestCase):
         for unit in ("larkbridge-rig-bt-pin.service", "larkbridge-rig-pico-idle.service"):
             self.assertEqual(os.readlink(r / "etc/systemd/system/multi-user.target.wants" / unit),
                              f"/etc/systemd/system/{unit}")
+        self.assertEqual(os.readlink(r / "etc/systemd/system/bluetooth.service.wants/larkbridge-rig-bt-pin.service"),
+                         "/etc/systemd/system/larkbridge-rig-bt-pin.service")
+        self.assertIn("PartOf=bluetooth.service",
+                      (r / "etc/systemd/system/larkbridge-rig-bt-pin.service").read_text())
         self.assertEqual(os.readlink(r / "etc/systemd/system/serial-getty@ttyS0.service"), "/dev/null")
         self.assertTrue((r / "var/lib/systemd/linger/admin").is_file())
         self.assertEqual((r / "etc/hostname").read_text(), "larkbridge-rig\n")
@@ -131,6 +135,20 @@ class ProvisionTests(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertIn("provisioned: 0 change(s)", proc.stderr)
         self.assertEqual(snapshot(self.root), before)
+
+    def test_old_no_usb_bt_rule_is_removed(self):
+        # Before 2026-12-07 the rig kept the USB-BT500 unbound; it is now the fake car.
+        self.assertEqual(self.full().returncode, 0)
+        rule = self.root / "etc/udev/rules.d/70-larkbridge-rig-no-usb-bt.rules"
+        rule.parent.mkdir(parents=True, exist_ok=True)
+        rule.write_text("old\n")
+        proc = self.full("--dry-run")
+        self.assertIn("would remove /etc/udev/rules.d/70-larkbridge-rig-no-usb-bt.rules", proc.stderr)
+        self.assertTrue(rule.exists())
+        proc = self.full()
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertFalse(rule.exists())
+        self.assertIn("provisioned: 1 change(s)", proc.stderr)
 
     def test_rerun_keeps_the_pinned_address(self):
         self.full()

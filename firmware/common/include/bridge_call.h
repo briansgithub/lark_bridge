@@ -1,0 +1,96 @@
+#ifndef BRIDGE_CALL_H
+#define BRIDGE_CALL_H
+
+/* Call control across the board link (docs/plan-call-forwarding-tests.md).
+ *
+ *   CALL_COMMAND  output -> S31, reliable (ACKed): a call button the car pressed.
+ *                 ACK OK = sent to the phone; NOT_READY = no phone hands-free link;
+ *                 UNSUPPORTED = refused (dial allowlist in test images). Every ACK
+ *                 is final for this type: a call command is never retried later.
+ *   CALL_RESULT   S31 -> output, best effort: the phone's answer to a command.
+ *   CALL_STATE    S31 -> output, best effort, on change and every 2 s: the phone's
+ *                 call indicators, so the car can show the real call.
+ *
+ * Both sides advertise BRIDGE_CAP_CALL_CONTROL in HELLO; neither sends these
+ * types to a peer that did not. Pure C, host-tested. */
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#define BRIDGE_CALL_NUMBER_MAX 32U
+#define BRIDGE_CALL_COMMAND_PAYLOAD_SIZE (3U + BRIDGE_CALL_NUMBER_MAX)
+#define BRIDGE_CALL_RESULT_PAYLOAD_SIZE 4U
+#define BRIDGE_CALL_STATE_PAYLOAD_SIZE (6U + BRIDGE_CALL_NUMBER_MAX)
+
+typedef enum {
+    BRIDGE_CALL_CMD_ANSWER = 1,
+    BRIDGE_CALL_CMD_HANGUP = 2,   /* AT+CHUP: ends an active call or rejects a ringing one */
+    BRIDGE_CALL_CMD_DIAL = 3,     /* arg = number */
+    BRIDGE_CALL_CMD_REDIAL = 4,   /* AT+BLDN */
+    BRIDGE_CALL_CMD_VOICE_ON = 5, /* AT+BVRA=1 */
+    BRIDGE_CALL_CMD_VOICE_OFF = 6,
+    BRIDGE_CALL_CMD_DTMF = 7,     /* arg = one tone character */
+} bridge_call_cmd_kind_t;
+
+typedef enum {
+    BRIDGE_CALL_RESULT_OK = 0,
+    BRIDGE_CALL_RESULT_ERROR = 1,    /* the phone answered ERROR / +CME ERROR */
+    BRIDGE_CALL_RESULT_NO_PHONE = 2, /* no hands-free link to the phone */
+    BRIDGE_CALL_RESULT_REFUSED = 3,  /* the bridge refused it (dial allowlist) */
+    BRIDGE_CALL_RESULT_TIMEOUT = 4,  /* no answer from the phone in time */
+} bridge_call_result_code_t;
+
+typedef struct {
+    uint8_t id;   /* chosen by the output; ties log lines and the result together */
+    uint8_t kind; /* bridge_call_cmd_kind_t */
+    char arg[BRIDGE_CALL_NUMBER_MAX + 1U];
+} bridge_call_command_t;
+
+typedef struct {
+    uint8_t id;
+    uint8_t kind;
+    uint8_t result; /* bridge_call_result_code_t */
+    uint8_t cme;    /* +CME error code when the phone gave one, else 0 */
+} bridge_call_result_t;
+
+typedef struct {
+    uint8_t call;      /* +CIEV call: 0/1 */
+    uint8_t callsetup; /* 0 idle, 1 incoming, 2 dialing, 3 alerting */
+    uint8_t held;      /* 0 none, 1 held+active, 2 held only */
+    uint8_t voice;     /* phone voice recognition active */
+    uint8_t phone;     /* hands-free link to the phone is up */
+    char number[BRIDGE_CALL_NUMBER_MAX + 1U]; /* caller (+CLIP), may be empty */
+} bridge_call_state_t;
+
+const char *bridge_call_cmd_name(uint8_t kind);
+const char *bridge_call_result_name(uint8_t result);
+
+/* Dial strings: 1..32 of 0-9 * # + A B C (as the AG's dial-string check). */
+bool bridge_call_number_valid(const char *number);
+/* One DTMF tone: 0-9 * # A-D. */
+bool bridge_call_dtmf_valid(const char *tone);
+
+/* Returns the payload length, or 0 when the command is invalid. */
+size_t bridge_call_command_encode(const bridge_call_command_t *command, uint8_t *payload,
+                                  size_t capacity);
+bool bridge_call_command_decode(const uint8_t *payload, size_t length,
+                                bridge_call_command_t *command);
+size_t bridge_call_result_encode(const bridge_call_result_t *result, uint8_t *payload,
+                                 size_t capacity);
+bool bridge_call_result_decode(const uint8_t *payload, size_t length,
+                               bridge_call_result_t *result);
+size_t bridge_call_state_encode(const bridge_call_state_t *state, uint8_t *payload,
+                                size_t capacity);
+bool bridge_call_state_decode(const uint8_t *payload, size_t length, bridge_call_state_t *state);
+
+/* Test-image dial allowlist: exactly `allowed` (digits, may be empty), or 555-01xx
+ * (fictional) when `fictional_ok`. A leading "+1" or "1" on an 11-digit North
+ * American number is ignored on both sides. Emergency numbers are always refused,
+ * even when allowed. Release images do not call this. */
+bool bridge_call_dial_allowed(const char *number, const char *allowed, bool fictional_ok);
+
+/* Masks a number for logs: "len=10 last2=47". */
+void bridge_call_mask(const char *number, char *out, size_t capacity);
+
+#endif

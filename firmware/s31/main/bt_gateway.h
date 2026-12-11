@@ -4,6 +4,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "bridge_call.h"
 #include "esp_err.h"
 #include "sdkconfig.h"
 
@@ -16,7 +17,19 @@ esp_err_t s31_bt_send_avrcp(uint8_t command, uint8_t key_state, uint32_t origin)
 #if CONFIG_LARKBRIDGE_TEST_IMAGE
 /* Test-image fault hooks for Astra case 5 (stranded AVRCP release). */
 bool s31_bt_test_fault(const char *kind);
+/* call phone <answer|hangup|redial|dial N|voice 0|1|dtmf D>; call allow <number|none> */
+bool s31_bt_call_test(const char *target, const char *verb, const char *arg);
 #endif
+
+/* Call control (bridge_call.h). s31_bt_call_command: ESP_OK = sent to the phone,
+ * ESP_ERR_INVALID_STATE = no hands-free link, ESP_ERR_NOT_ALLOWED = refused by the
+ * test dial allowlist, ESP_FAIL = the stack refused it. */
+esp_err_t s31_bt_call_command(const bridge_call_command_t *command);
+/* Copies the phone's call state; returns a generation that changes with it. */
+uint32_t s31_bt_call_state(bridge_call_state_t *state);
+/* Takes the phone's answer to the last command (or a timeout), once. */
+bool s31_bt_call_take_result(bridge_call_result_t *result);
+void s31_bt_call_counters(uint32_t *commands, uint32_t *failures);
 
 typedef struct {
     int hfp_service_state;

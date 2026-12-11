@@ -56,7 +56,12 @@ typedef enum {
     BRIDGE_CAP_I2S_RX = 1U << 7,
     BRIDGE_CAP_FAIL_CLOSED = 1U << 8,
     BRIDGE_CAP_MEDIA_META = 1U << 9, /* output accepts BRIDGE_MESSAGE_MEDIA_META */
-    BRIDGE_CAP_PHONE_PRESENCE = 1U << 10
+    BRIDGE_CAP_PHONE_PRESENCE = 1U << 10,
+    BRIDGE_CAP_CALL_CONTROL = 1U << 11, /* call commands and call state (bridge_call.h) */
+    /* Output only, a state rather than a feature: car call buttons are forwarded to the
+     * phone right now (`call_fwd 1`). Re-read from every HELLO (each 5 s), so the S31
+     * keeps the phone's hands-free link while it is set. */
+    BRIDGE_CAP_CALL_FWD = 1U << 12
 } bridge_capability_t;
 
 typedef enum {
@@ -105,7 +110,7 @@ typedef struct {
 
 /* One sender task owns the counters. ACK identifies both type and sequence. */
 typedef struct {
-    uint16_t next[BRIDGE_MESSAGE_MEDIA_META + 1];
+    uint16_t next[BRIDGE_MESSAGE_LAST + 1];
 } bridge_tx_sequences_t;
 
 static inline uint16_t bridge_tx_next(bridge_tx_sequences_t *sequences, bridge_message_type_t type) {

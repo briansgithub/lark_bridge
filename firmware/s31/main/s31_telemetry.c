@@ -36,7 +36,7 @@ static const char *TAG = "s31_telemetry";
 #define IMAGE_KIND BRIDGE_IMAGE_RELEASE
 #endif
 
-#define RECORD_BYTES 1536U
+#define RECORD_BYTES 2048U /* stats reach ~1.6 KB with call control */
 
 #if CONFIG_LARKBRIDGE_TEST_IMAGE
 typedef struct {
@@ -207,12 +207,27 @@ static void build_stats(bridge_json_t *json, char *buffer, const char *type)
     bridge_json_bool(json, "mic", presence.mic_live);
     bridge_json_bool(json, "mic_sig", presence.mic_signal);
     bridge_json_bool(json, "in_call", presence.in_call);
+    bridge_json_bool(json, "car_calls", presence.car_calls);
     bridge_json_bool(json, "rearm", presence.rearm_pending);
     bridge_json_bool(json, "slow", presence.slow_return);
     bridge_json_str(json, "wanted", s31_presence_name(presence.wanted));
     bridge_json_u32(json, "grace_ms", presence.grace_ms);
     bridge_json_u32(json, "changes", presence.changes);
     bridge_json_u32(json, "beeps", s31_audio_router_beeps_played());
+    bridge_json_object_end(json);
+    bridge_call_state_t call;
+    uint32_t call_cmds = 0U, call_fails = 0U;
+    uint32_t call_gen = s31_bt_call_state(&call);
+    s31_bt_call_counters(&call_cmds, &call_fails);
+    bridge_json_object_begin(json, "callctl");
+    bridge_json_bool(json, "phone", call.phone != 0U);
+    bridge_json_u32(json, "call", call.call);
+    bridge_json_u32(json, "setup", call.callsetup);
+    bridge_json_u32(json, "held", call.held);
+    bridge_json_bool(json, "voice", call.voice != 0U);
+    bridge_json_u32(json, "gen", call_gen);
+    bridge_json_u32(json, "cmds", call_cmds);
+    bridge_json_u32(json, "fails", call_fails);
     bridge_json_object_end(json);
     add_route(json, &gateway);
     add_bt(json, false);
@@ -557,6 +572,27 @@ static void handle_line(const char *line)
 #endif
 #if !CONFIG_LARKBRIDGE_TEST_IMAGE
         respond_error("fault", "kind_not_implemented");
+#endif
+        break;
+    case BRIDGE_CMD_CALL_FWD:
+        /* The switch lives on the output; the S31 always serves call commands. */
+        respond_error("call_fwd", "output_only");
+        break;
+    case BRIDGE_CMD_CALL:
+#if CONFIG_LARKBRIDGE_TEST_IMAGE
+        if (!s31_bt_call_test(request.argv[0], request.argc > 1U ? request.argv[1] : "",
+                              request.argc > 2U ? request.argv[2] : "")) {
+            respond_error("call", "refused_or_no_phone");
+            break;
+        }
+        bridge_json_begin(&json, s_console_record, RECORD_BYTES, "resp");
+        add_identity(&json);
+        bridge_json_str(&json, "cmd", "call");
+        bridge_json_bool(&json, "ok", true);
+        bridge_json_str(&json, "kind", request.argv[0]);
+        emit(s_console_record, &json);
+#else
+        respond_error("call", "test_only");
 #endif
         break;
     case BRIDGE_CMD_FORGET:

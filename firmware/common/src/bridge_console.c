@@ -30,6 +30,10 @@ static const command_spec_t COMMANDS[] = {
     {"avrc_sdp", BRIDGE_CMD_AVRC_SDP, 0U, 1U},
     /* hfp_ag [0|1] */
     {"hfp_ag", BRIDGE_CMD_HFP_AG, 0U, 1U},
+    /* call_fwd [0|1]: forward car call buttons to the phone (output board). */
+    {"call_fwd", BRIDGE_CMD_CALL_FWD, 0U, 1U},
+    /* call <target> <verb> [arg]: call-control test hooks (test images). */
+    {"call", BRIDGE_CMD_CALL, 1U, 3U},
 };
 
 const char *bridge_console_command_name(bridge_console_command_t command)
@@ -69,7 +73,8 @@ const char *bridge_image_kind_name(bridge_image_kind_t kind)
 bool bridge_console_command_is_test_only(bridge_console_command_t command)
 {
     return command == BRIDGE_CMD_TONE || command == BRIDGE_CMD_TAP ||
-           command == BRIDGE_CMD_FAULT || command == BRIDGE_CMD_FORGET;
+           command == BRIDGE_CMD_FAULT || command == BRIDGE_CMD_FORGET ||
+           command == BRIDGE_CMD_CALL;
 }
 
 static bool is_space(char value)
