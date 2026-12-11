@@ -12,7 +12,7 @@ import java.util.List;
 /**
  * What each car voice-tag number (555-01NN, NN 00-99) does: a label (the contact's name) and an
  * optional Tasker task plus search term, run through the "Car Cmd Remote" profile
- * (broadcast brian.carcmd.RUN, extras task and term). 04 (journal) and 05 (its end) are handled by
+ * (broadcast brian.carcmd.RUN, extras task and term). 00 (journal) and 01 (its end) are handled by
  * the bridge firmware and cannot be changed here. Stored as JSON in the app's settings.
  */
 final class CommandMap {
@@ -52,9 +52,9 @@ final class CommandMap {
 
     private static List<Cmd> defaults() {
         List<Cmd> l = new ArrayList<>();
-        l.add(new Cmd(1, "Lantern", "", ""));
         l.add(new Cmd(2, "Quiet Mode", "", ""));
         l.add(new Cmd(3, "Status Report", "", ""));
+        l.add(new Cmd(4, "Lantern", "", ""));
         l.add(new Cmd(6, "Hotspot On", "Hotspot On", ""));
         l.add(new Cmd(7, "Hotspot Off", "Hotspot Off", ""));
         l.add(new Cmd(8, "Cheapest Gas", "Cheapest Gas", ""));
@@ -65,8 +65,54 @@ final class CommandMap {
         return l;
     }
 
+    /* Layout of the saved map. 1: the journal was 04/05. 2: the journal is 00/01. */
+    private static final int LAYOUT = 2;
+
+    /**
+     * Layout 1 -> 2: entries saved at 00/01 (now the journal's) move to 04/05 (the journal's old
+     * numbers: 01 -> 04, 00 -> 05) when free. One that cannot move is logged and kept in the
+     * "commands_dropped" setting, never lost silently. The old JSON stays in "commands_v1".
+     */
+    private static void migrate(Context ctx, String raw) {
+        JSONObject dropped = new JSONObject();
+        try {
+            JSONObject o = new JSONObject(raw);
+            int[][] moves = {{1, 4}, {0, 5}};
+            for (int[] m : moves) {
+                String from = String.valueOf(m[0]);
+                String to = String.valueOf(m[1]);
+                if (!o.has(from)) continue;
+                JSONObject c = o.getJSONObject(from);
+                o.remove(from);
+                if (o.has(to)) {
+                    dropped.put(from, c);
+                    J.log("commands_migrate_dropped", "from", two(m[0]), "label", c.optString("label"),
+                            "why", two(m[1]) + " is taken");
+                } else {
+                    o.put(to, c);
+                    J.log("commands_migrate_moved", "from", two(m[0]), "to", two(m[1]), "label",
+                            c.optString("label"));
+                }
+            }
+            android.content.SharedPreferences.Editor ed = J.prefs(ctx).edit()
+                    .putString("commands_v1", raw).putString("commands", o.toString());
+            if (dropped.length() > 0) ed.putString("commands_dropped", dropped.toString());
+            ed.putInt("commands_layout", LAYOUT).commit();
+        } catch (JSONException e) {
+            J.log("commands_migrate_bad", "error", e.toString());
+        }
+    }
+
     /** All configured numbers plus the two fixed ones, sorted. */
     static synchronized List<Cmd> load(Context ctx) {
+        if (J.prefs(ctx).getInt("commands_layout", 1) < LAYOUT) {
+            String old = J.prefs(ctx).getString("commands", null);
+            if (old == null) {
+                J.prefs(ctx).edit().putInt("commands_layout", LAYOUT).commit();
+            } else {
+                migrate(ctx, old);
+            }
+        }
         String raw = J.prefs(ctx).getString("commands", null);
         List<Cmd> l = new ArrayList<>();
         if (raw == null) {

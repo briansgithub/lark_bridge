@@ -2,8 +2,8 @@
 <!--
   LarkBridge Journal: the phone side of the car's voice journal (docs/plan-voice-journal.md).
   The S31 sends AT+XAPL=LB-ACTION-00NN; Android broadcasts it to apps as a vendor-specific headset
-  event. Action 4 starts a session: a self-managed call that dials no one routes the bridge's
-  Bluetooth mic to this app, which records it; action 5 ends it. The recording is transcribed on
+  event. Action 0 (car tag 555-0100) starts a session: a self-managed call that dials no one routes the bridge's
+  Bluetooth mic to this app, which records it; action 1 ends it. The recording is transcribed on
   the phone and appended to a Google Doc through the user's own Apps Script web app.
   Other actions are relayed as dev.larkbridge.journal.ACTION and, when mapped (CommandsActivity),
   run a Tasker task through brian.carcmd.RUN.

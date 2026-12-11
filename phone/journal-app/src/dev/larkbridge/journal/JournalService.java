@@ -32,7 +32,7 @@ import java.util.regex.Pattern;
 
 /**
  * Runs in the foreground (started from the app's screen, so it keeps microphone access) and
- * listens for the bridge's AT+XAPL=LB-ACTION-00NN. Action 4 starts a journal session, 5 ends it;
+ * listens for the bridge's AT+XAPL=LB-ACTION-00NN. Action 0 starts a journal session, 1 ends it;
  * the others go to Tasker. All session state is on the main thread.
  */
 public final class JournalService extends Service {

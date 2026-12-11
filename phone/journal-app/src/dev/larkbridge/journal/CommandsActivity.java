@@ -17,7 +17,7 @@ import android.widget.Toast;
 
 /**
  * Car voice-tag numbers (area) 555-0100..0199: what each runs, and the matching contacts.
- * Tap a row to edit it; "Add" picks a free number. 04 and 05 belong to the journal.
+ * Tap a row to edit it; "Add" picks a free number. 00 and 01 belong to the journal.
  */
 public final class CommandsActivity extends Activity {
     private LinearLayout rows;
@@ -143,7 +143,7 @@ public final class CommandsActivity extends Activity {
             }
             String name = label.getText().toString().trim();
             if (n < CommandMap.FIRST || n > CommandMap.LAST || CommandMap.isFixed(n)) {
-                Toast.makeText(this, "Pick 00-99, not 04 or 05", Toast.LENGTH_SHORT).show();
+                Toast.makeText(this, "Pick 02-99 (00 and 01 are the journal's)", Toast.LENGTH_SHORT).show();
                 return;
             }
             if (name.isEmpty()) {

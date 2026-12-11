@@ -33,7 +33,7 @@ public final class MainActivity extends Activity {
         col.setPadding(40, 60, 40, 40);
 
         TextView intro = new TextView(this);
-        intro.setText("LarkBridge Journal\n\nIn the car: press Voice, say \"Journal\" (the tag for 555-0104), "
+        intro.setText("LarkBridge Journal\n\nIn the car: press Voice, say \"Journal\" (the tag for 555-0100), "
                 + "wait for the beep, speak, then hang up with the wheel button. The entry is "
                 + "transcribed on this phone and appended to your Google Doc.\n");
         col.addView(intro);

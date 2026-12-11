@@ -1,6 +1,6 @@
 # LarkBridge Journal (phone companion)
 
-Voice journal for the car: press the CR-V's Voice button, say the tag for (732) 555-0104 ("Journal"),
+Voice journal for the car: press the CR-V's Voice button, say the tag for (732) 555-0100 ("Journal"),
 wait for the beep, speak, then hang up with the wheel button. The entry is transcribed on the
 phone and appended to a Google Doc as `YYYY-MM-DD HH:MM — <text>`.
 
@@ -8,13 +8,14 @@ How it works (see `docs/plan-voice-journal.md` and the firmware's `JOURNAL` logs
 
 1. The 32UE answers the car's dial, shows the car a call (dialing, alerting, active) and keeps the
    car's SCO open, so the car mic streams to the bridge.
-2. The S31 brings up the phone's HFP and sends `AT+XAPL=LB-ACTION-0004`. Android delivers it to this
+2. The S31 brings up the phone's HFP and sends `AT+XAPL=LB-ACTION-0000` (no battery level for
+   the journal's start or end). Android delivers it to this
    app as a vendor-specific headset event.
 3. The app places a self-managed Telecom call. Android opens SCO to the bridge, and the app records
    the uplink (Lark mic if on, else the car mic) to `files/journal/<id>.wav` (16 kHz WAV). The S31
    beeps "speak now" when the link is up and hides the app's call from the car.
 4. The car's hang-up ends the session. The S31 closes the audio link (the phone answers no AT
-   while it is open) and sends `LB-ACTION-0005`. The app ends its call, transcribes the WAV with
+   while it is open) and sends `LB-ACTION-0001`. The app ends its call, transcribes the WAV with
    Android's speech recognizer (fed in real time: faster feeds fail or garble), queues the entry
    and posts it to the Apps Script web app when online.
 
@@ -23,9 +24,12 @@ Other actions (voice tags 555-01NN) are relayed as the broadcast `dev.larkbridge
 each has a name (the contact "NN Name"), an optional Tasker task and an optional term, run through
 the "Car Cmd Remote" profile (`brian.carcmd.RUN`, string extras `task` and `term`). "Sync contacts"
 creates or renames the (area) 555-01NN contacts in the phone's Google account; it never deletes
-(a removed number's contact becomes "NN Unassigned"). 04 (journal) and 05 (its end) are fixed by
-the bridge firmware. Defaults: 06 Hotspot On, 07 Hotspot Off, 08 Cheapest Gas, 09 Navigate Home,
-10 Navigate Nearest (dunkin), 11 Navigate Nearest (wawa), 12 Play Liked Music.
+(a removed number's contact becomes "NN Unassigned"). 00 (journal) and 01 (its end) are fixed by
+the bridge firmware; 02-99 are free. Defaults: 02 Quiet Mode, 03 Status Report, 04 Lantern (no task:
+the old Tasker battery-level profiles), 06 Hotspot On, 07 Hotspot Off, 08 Cheapest Gas, 09 Navigate Home,
+10 Navigate Nearest (dunkin), 11 Navigate Nearest (wawa), 12 Play Liked Music. A map saved before the journal moved from 04/05 to 00/01 is migrated
+once: 01 moves to 04 (00 to 05) if free, else it is logged (`commands_migrate_dropped`) and kept
+in the `commands_dropped` setting.
 
 ## Build and install
 
