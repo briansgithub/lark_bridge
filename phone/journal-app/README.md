@@ -31,6 +31,18 @@ the old Tasker battery-level profiles), 06 Hotspot On, 07 Hotspot Off, 08 Cheape
 once: 01 moves to 04 (00 to 05) if free, else it is logged (`commands_migrate_dropped`) and kept
 in the `commands_dropped` setting.
 
+## "Plan" entries go to Neon Relay
+
+An entry whose transcript starts with the word "plan" ("Plan x", "Plan, x", "Plan: x", "plan for x";
+not "planet", "planning" or "plans") is not added to the Doc: the tag is stripped and the rest is
+handed to Neon Relay (`com.neonrelay`) as an explicit ordered broadcast to its `PlanCaptureReceiver`
+(action `com.neonrelay.action.CAPTURE_PLAN`, extras `payload`, `trigger`=plan, `raw`, `captured_at`,
+`source`=journal, `idempotency_key`=`journal-<entry id>`). If Neon Relay is not installed, the
+permission is missing or it does not accept the entry within 10 s, the entry goes to the Doc
+marked "(Plan not sent to Neon Relay: why)" with the whole transcript. No sound either way.
+Install Neon Relay first (it defines `com.neonrelay.permission.SUBMIT_PLAN`), then this app.
+Tests for the tag rules: `./test.sh` (JVM only).
+
 ## Build and install
 
     ./build.sh                       # WSL; build/larkbridge-journal-debug.apk
@@ -65,6 +77,7 @@ Keep the token and URL private (they allow appending to the Doc).
     am broadcast -n dev.larkbridge.journal/.ControlReceiver -a dev.larkbridge.journal.CONFIG --es tasks "13=Navigate Nearest:costco"
     am broadcast -n dev.larkbridge.journal/.ControlReceiver -a dev.larkbridge.journal.SYNC_CONTACTS
     am broadcast -n dev.larkbridge.journal/.ControlReceiver -a dev.larkbridge.journal.TRANSCRIBE --es file X.wav
+    am broadcast -n dev.larkbridge.journal/.ControlReceiver -a dev.larkbridge.journal.ROUTE --es text "Plan, fix x" [--ez doc_dry_run true]
 
 Recordings are deleted once transcribed (kept only when transcription fails); `CONFIG --ez keep_audio true` keeps them (pruned after 30 days).
 

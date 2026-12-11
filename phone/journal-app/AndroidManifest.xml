@@ -33,9 +33,13 @@
     <uses-permission android:name="android.permission.WRITE_CONTACTS" />
     <!-- optional Tasker integration (task picker & listing when Tasker external access is enabled) -->
     <uses-permission android:name="net.dinglisch.android.tasker.PERMISSION_RUN_TASKS" />
+    <!-- "Plan ..." entries go to Neon Relay's PlanCaptureReceiver (normal-level permission it defines;
+         granted only if Neon Relay is installed first, so install or reinstall this app after it). -->
+    <uses-permission android:name="com.neonrelay.permission.SUBMIT_PLAN" />
 
     <queries>
         <package android:name="net.dinglisch.android.taskerm" />
+        <package android:name="com.neonrelay" />
         <intent>
             <action android:name="net.dinglisch.android.tasker.ACTION_TASK_SELECT" />
         </intent>
@@ -79,6 +83,7 @@
                 <action android:name="dev.larkbridge.journal.TRANSCRIBE" />
                 <action android:name="dev.larkbridge.journal.CONFIG" />
                 <action android:name="dev.larkbridge.journal.SYNC_CONTACTS" />
+                <action android:name="dev.larkbridge.journal.ROUTE" />
             </intent-filter>
         </receiver>
 

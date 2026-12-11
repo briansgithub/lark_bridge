@@ -323,10 +323,50 @@ public final class JournalService extends Service {
             if (!keep) {
                 J.log("audio_deleted", "file", wav.getName(), "ok", wav.delete());
             }
-            lastResult = "queued " + entry.optString("ts");
-            updateNote();
-            uploader.enqueue(entry);
+            route(entry, start, false);
         });
+    }
+
+    /**
+     * Where a finished entry goes: "Plan ..." entries (PlanTag) are handed to Neon Relay without
+     * the tag; everything else, and any plan Neon Relay does not accept, goes to the Doc (a failed
+     * hand-off is marked in the entry and its text, so no transcript is lost). Silent either way.
+     * docDryRun (adb ROUTE hook only): log the Doc decision without queueing the upload.
+     */
+    void route(JSONObject entry, long capturedAtMs, boolean docDryRun) {
+        final String id = entry.optString("id");
+        final String text = entry.optString("text");
+        final String payload = PlanTag.payload(text);
+        if (payload == null || payload.isEmpty()) {
+            toDoc(entry, payload == null ? "doc" : "doc_bare_plan_tag", docDryRun);
+            return;
+        }
+        PlanHandoff.send(this, main, id, text, payload, capturedAtMs, (accepted, why) -> {
+            if (accepted) {
+                J.log("route", "id", id, "to", "neon_relay", "key", PlanHandoff.idempotencyKey(id),
+                        "chars", payload.length());
+                lastResult = "plan sent to Neon Relay " + entry.optString("ts");
+                updateNote();
+                return;
+            }
+            try {
+                entry.put("route", "plan_fallback");
+                entry.put("plan_fallback", why);
+                entry.put("text", PlanTag.fallbackText(why, text));
+            } catch (JSONException e) {
+                throw new IllegalStateException(e);
+            }
+            J.log("plan_handoff_failed", "id", id, "why", why);
+            toDoc(entry, "doc_plan_fallback", docDryRun);
+        });
+    }
+
+    private void toDoc(JSONObject entry, String why, boolean dryRun) {
+        J.log("route", "id", entry.optString("id"), "to", "doc", "why", why, "dry_run", dryRun);
+        if (dryRun) return;
+        lastResult = "queued " + entry.optString("ts");
+        updateNote();
+        uploader.enqueue(entry);
     }
 
     /** adb test hook: transcribe an existing WAV and log the text (no upload). */
