@@ -30,7 +30,25 @@ public final class QuickJournalTile extends TileService {
     @Override
     public void onClick() {
         J.init(this);
-        J.log("quick_journal_tile");
+        JournalService s = JournalService.instance;
+        if (s != null && s.isPhoneRecording()) {
+            /* Stop and save right here: no activity, so no unlock (the 9 Pro waited for one and the
+             * stop never happened when the phone had locked during the entry). */
+            J.log("quick_journal_tile", "do", "stop", "locked", isLocked());
+            startService(new Intent(this, JournalService.class).setAction(JournalService.ACTION_PHONE_STOP));
+            return;
+        }
+        J.log("quick_journal_tile", "do", "start", "locked", isLocked());
+        /* Starting needs the activity (a microphone foreground service needs a visible app), and
+         * Android asks for an unlock first when the phone is locked. */
+        if (isLocked()) {
+            unlockAndRun(this::launch);
+        } else {
+            launch();
+        }
+    }
+
+    private void launch() {
         Intent i = new Intent(this, QuickJournalActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
         if (Build.VERSION.SDK_INT >= 34) {
             startActivityAndCollapse(PendingIntent.getActivity(this, 0, i,

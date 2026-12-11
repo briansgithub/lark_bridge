@@ -51,7 +51,9 @@ queue record just carries an extra `"source": "phone"` field, and the Apps Scrip
 
 Quick Settings tile (most reliable): swipe down twice, tap the pencil (Edit), drag **Quick Journal**
 into the active tiles. One tap starts a phone-mic entry, a second tap stops and saves it; the tile
-reads "Recording" while it records. It works from the lock screen (Android asks to unlock first).
+reads "Recording" while it records. From the lock screen, starting asks for an unlock (Android
+requires it before an app opens the mic); stopping does not. Quick Journal always records with the
+phone's own mic, not the Lark.
 
 Quick Tap setup (Pixel): Settings > System > Gestures > Quick Tap > turn on "Use Quick Tap", choose
 **Open app**, tap the gear, pick **Quick Journal** (not "LarkBridge Journal"). Then double-tap the back
