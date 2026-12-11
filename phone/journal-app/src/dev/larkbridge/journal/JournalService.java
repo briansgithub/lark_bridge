@@ -1,0 +1,394 @@
+package dev.larkbridge.journal;
+
+import android.Manifest;
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
+import android.app.Service;
+import android.bluetooth.BluetoothDevice;
+import android.content.BroadcastReceiver;
+import android.content.Context;
+import android.content.Intent;
+import android.content.IntentFilter;
+import android.content.pm.PackageManager;
+import android.content.pm.ServiceInfo;
+import android.net.ConnectivityManager;
+import android.net.Network;
+import android.os.Handler;
+import android.os.IBinder;
+import android.os.Looper;
+import android.os.PowerManager;
+
+import org.json.JSONException;
+import org.json.JSONObject;
+
+import java.io.File;
+import java.text.SimpleDateFormat;
+import java.util.Date;
+import java.util.Locale;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+/**
+ * Runs in the foreground (started from the app's screen, so it keeps microphone access) and
+ * listens for the bridge's AT+XAPL=LB-ACTION-00NN. Action 4 starts a journal session, 5 ends it;
+ * the others go to Tasker. All session state is on the main thread.
+ */
+public final class JournalService extends Service {
+    static final String VENDOR_EVENT = "android.bluetooth.headset.action.VENDOR_SPECIFIC_HEADSET_EVENT";
+    static final String APPLE_CATEGORY = "android.bluetooth.headset.intent.category.companyid.76";
+    static final String EXTRA_CMD = "android.bluetooth.headset.extra.VENDOR_SPECIFIC_HEADSET_EVENT_CMD";
+    static final String EXTRA_ARGS = "android.bluetooth.headset.extra.VENDOR_SPECIFIC_HEADSET_EVENT_ARGS";
+    private static final Pattern ACTION_TEXT = Pattern.compile("LB-ACTION-(\\d{4})");
+    private static final String CHANNEL = "journal";
+    private static final String CHANNEL_NOTES = "journal-notes";
+    private static final int NOTE_ID = 1;
+    private static final long RETRY_MS = 15L * 60L * 1000L;
+
+    static volatile JournalService instance;
+
+    private Handler main;
+    private Uploader uploader;
+    private PowerManager.WakeLock wake;
+    private ConnectivityManager.NetworkCallback network;
+    private final Runnable retry = new Runnable() {
+        @Override public void run() {
+            uploader.flush();
+            main.postDelayed(this, RETRY_MS);
+        }
+    };
+
+    /* The session (main thread). */
+    private String sessionId;
+    private long sessionStart;
+    private File sessionWav;
+    private JournalConnection connection;
+    private WavRecorder recorder;
+    private String endWhy;
+    private final Runnable maxLength = () -> endSession("time limit on the phone");
+    private int transcribing;
+    private String lastResult = "none yet";
+
+    private final BroadcastReceiver vendor = new BroadcastReceiver() {
+        @Override
+        public void onReceive(Context ctx, Intent intent) {
+            String cmd = intent.getStringExtra(EXTRA_CMD);
+            Object[] args = (Object[]) intent.getSerializableExtra(EXTRA_ARGS);
+            BluetoothDevice device = intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE, BluetoothDevice.class);
+            String name = null;
+            try {
+                name = device == null ? null : device.getName();
+            } catch (SecurityException ignored) {
+                // no BLUETOOTH_CONNECT: name unknown
+            }
+            if (!"+XAPL".equals(cmd) || args == null || args.length == 0) return;
+            Matcher m = ACTION_TEXT.matcher(String.valueOf(args[0]));
+            if (!m.matches()) return;
+            int action = Integer.parseInt(m.group(1));
+            if (name != null && !name.startsWith("LarkBridge")) {
+                J.log("action_ignored", "action", action, "device", name);
+                return;
+            }
+            onAction(action, "bridge");
+        }
+    };
+
+    @Override
+    public void onCreate() {
+        super.onCreate();
+        J.init(this);
+        instance = this;
+        main = new Handler(Looper.getMainLooper());
+        channels();
+        String fgs = startInForeground();
+        uploader = new Uploader(this, (entry, doc) -> main.post(() -> {
+            lastResult = "saved " + entry.optString("ts");
+            if (!doc.isEmpty()) J.prefs(this).edit().putString("doc", doc).apply();
+            updateNote();
+        }));
+        IntentFilter f = new IntentFilter(VENDOR_EVENT);
+        f.addCategory(APPLE_CATEGORY);
+        registerReceiver(vendor, f, Context.RECEIVER_EXPORTED);
+        JournalConnectionService.register(this);
+        network = new ConnectivityManager.NetworkCallback() {
+            @Override public void onAvailable(Network n) { uploader.flush(); }
+        };
+        getSystemService(ConnectivityManager.class).registerDefaultNetworkCallback(network);
+        wake = getSystemService(PowerManager.class).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK,
+                "LarkBridgeJournal:session");
+        main.postDelayed(retry, RETRY_MS);
+        pruneAudio();
+        J.log("service_start", "fgs", fgs, "pending", uploader.pending(),
+                "configured", !J.url(this).isEmpty());
+        uploader.flush();
+    }
+
+    @Override
+    public int onStartCommand(Intent intent, int flags, int startId) {
+        if (intent != null && intent.hasExtra("sim_action")) {
+            onAction(intent.getIntExtra("sim_action", -1), "adb");
+        }
+        return START_STICKY;
+    }
+
+    @Override
+    public void onDestroy() {
+        endSession("app stopped");
+        unregisterReceiver(vendor);
+        getSystemService(ConnectivityManager.class).unregisterNetworkCallback(network);
+        main.removeCallbacksAndMessages(null);
+        uploader.shutdown();
+        instance = null;
+        J.log("service_stop");
+        super.onDestroy();
+    }
+
+    @Override public IBinder onBind(Intent intent) { return null; }
+
+    // ---------------------------------------------------------------- actions
+
+    void onAction(int action, String from) {
+        main.post(() -> {
+            J.log("action", "action", action, "from", from);
+            if (action == J.ACTION_JOURNAL) {
+                startSession();
+            } else if (action == J.ACTION_JOURNAL_END) {
+                endSession("the car hung up");
+            } else if (action >= 0) {
+                Intent relay = new Intent(J.RELAY_ACTION);
+                relay.putExtra("action", action);
+                sendBroadcast(relay);
+            }
+        });
+    }
+
+    private void startSession() {
+        if (sessionId != null || pending != null) {
+            J.log("session_already_on", "id", sessionId != null ? sessionId : pending[0]);
+            return;
+        }
+        recorder = null;
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            note("Journal not recorded", "Microphone permission is off. Open LarkBridge Journal.");
+            J.log("session_refused", "why", "no RECORD_AUDIO");
+            return;
+        }
+        sessionStart = System.currentTimeMillis();
+        sessionId = new SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(new Date(sessionStart));
+        File dir = new File(getExternalFilesDir(null), "journal");
+        //noinspection ResultOfMethodCallIgnored
+        dir.mkdirs();
+        sessionWav = new File(dir, sessionId + ".wav");
+        endWhy = null;
+        wake.acquire(J.MAX_SESSION_MS + 60000L);
+        main.postDelayed(maxLength, J.MAX_SESSION_MS);
+        J.log("session_start", "id", sessionId);
+        updateNote();
+        try {
+            if (!JournalConnectionService.place(this)) {
+                endSession("the phone refused the journal call");
+            }
+        } catch (RuntimeException e) {
+            endSession("journal call: " + e);
+        }
+    }
+
+    /** From the ConnectionService (main thread). */
+    void onConnection(JournalConnection c) {
+        if (sessionId == null) {
+            J.log("call_without_session");
+            c.endLocal();
+            return;
+        }
+        connection = c;
+        recorderDone = false;
+        recorderError = null;
+        recorder = new WavRecorder(this, sessionWav, (r, error) -> main.post(() -> onRecorderEnded(r, error)));
+        recorder.start();
+        J.log("call_up", "id", sessionId);
+    }
+
+    /** The call ended without us (Telecom, a Bluetooth hang-up, or it never started). */
+    void onConnectionGone(JournalConnection c, String why) {
+        main.post(() -> {
+            if (c != null && c != connection) return;
+            connection = null;
+            endSession(why);
+        });
+    }
+
+    private void onRecorderEnded(WavRecorder r, String error) {
+        if (r != recorder) return;
+        recorderDone = true;
+        recorderError = error;
+        if (sessionId != null) {
+            /* The recording stopped by itself: the session is over. */
+            endSession(error != null ? error : "recorder stopped");
+            return;
+        }
+        finishRecording(r, error);
+    }
+
+    private boolean recorderDone;
+    private String recorderError;
+    private String[] pending;
+
+    private void endSession(String why) {
+        if (sessionId == null) return;
+        J.log("session_end", "id", sessionId, "why", why);
+        endWhy = why;
+        main.removeCallbacks(maxLength);
+        if (connection != null) {
+            connection.endLocal();
+            connection = null;
+        }
+        pending = new String[] {sessionId, String.valueOf(sessionStart)};
+        sessionId = null;
+        WavRecorder r = recorder;
+        if (r == null) {
+            finishRecording(null, "no recording (the journal call never came up)");
+        } else if (recorderDone) {
+            finishRecording(r, recorderError);
+        } else {
+            r.finish(); /* onRecorderEnded -> finishRecording */
+        }
+        if (wake.isHeld()) wake.release();
+        updateNote();
+    }
+
+    /** Recording done: transcribe, then queue the entry. */
+    private void finishRecording(WavRecorder r, String recorderError) {
+        String[] p = pending;
+        pending = null;
+        recorder = null;
+        if (p == null) return;
+        final String id = p[0];
+        final long start = Long.parseLong(p[1]);
+        final String why = endWhy;
+        final double seconds = r == null ? 0 : r.seconds();
+        if (r == null || seconds < 0.5) {
+            J.log("session_no_audio", "id", id, "error", recorderError);
+            note("Journal not recorded", recorderError != null ? recorderError : "no audio");
+            lastResult = "not recorded: " + (recorderError != null ? recorderError : "no audio");
+            updateNote();
+            return;
+        }
+        transcribing++;
+        updateNote();
+        final File wav = r.file;
+        Transcriber.run(this, main, wav, seconds, (text, engine, error) -> {
+            transcribing--;
+            String body;
+            if (text != null && !text.trim().isEmpty()) {
+                body = text.trim();
+            } else if (text != null) {
+                body = "(no words heard, " + Math.round(seconds) + " s; audio kept as " + wav.getName() + ")";
+            } else {
+                body = "(not transcribed: " + error + "; audio kept as " + wav.getName() + ")";
+            }
+            JSONObject entry = new JSONObject();
+            try {
+                entry.put("id", id);
+                entry.put("ts", new SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).format(new Date(start)));
+                entry.put("text", body);
+                entry.put("seconds", Math.round(seconds));
+                entry.put("engine", engine);
+                entry.put("ended", why);
+                if (recorderError != null) entry.put("recorder_error", recorderError);
+            } catch (JSONException e) {
+                throw new IllegalStateException(e);
+            }
+            J.log("entry", "id", id, "seconds", Math.round(seconds), "chars", body.length(),
+                    "engine", engine, "rms", Math.round(r.rms()));
+            lastResult = "queued " + entry.optString("ts");
+            updateNote();
+            uploader.enqueue(entry);
+        });
+    }
+
+    /** adb test hook: transcribe an existing WAV and log the text (no upload). */
+    void transcribeFile(File wav, int variant) {
+        main.post(() -> Transcriber.run(this, main, wav, wav.length() / 32000.0, variant,
+                (text, engine, error) -> J.log("transcribe_test", "file", wav.getName(), "engine", engine,
+                        "text", text, "error", error)));
+    }
+
+    void flush() { uploader.flush(); }
+
+    String status() {
+        return "session " + (sessionId != null ? sessionId + " (recording " + (recorder != null
+                ? Math.round(recorder.seconds()) + " s" : "starting") + ")" : "idle")
+                + "; transcribing " + transcribing + "; waiting to upload " + uploader.pending()
+                + "; last: " + lastResult + "; web app " + (J.url(this).isEmpty() ? "NOT SET" : "set");
+    }
+
+    // ---------------------------------------------------------------- notifications
+
+    private void channels() {
+        NotificationManager nm = getSystemService(NotificationManager.class);
+        nm.createNotificationChannel(new NotificationChannel(CHANNEL, "Journal service",
+                NotificationManager.IMPORTANCE_LOW));
+        nm.createNotificationChannel(new NotificationChannel(CHANNEL_NOTES, "Journal problems",
+                NotificationManager.IMPORTANCE_DEFAULT));
+    }
+
+    private Notification ongoing() {
+        PendingIntent open = PendingIntent.getActivity(this, 0, new Intent(this, MainActivity.class),
+                PendingIntent.FLAG_IMMUTABLE);
+        String text = sessionId != null ? "Recording a journal entry" : "Waiting for the car's Journal tag";
+        if (sessionId == null && transcribing > 0) text = "Transcribing";
+        return new Notification.Builder(this, CHANNEL)
+                .setSmallIcon(android.R.drawable.ic_btn_speak_now)
+                .setContentTitle("LarkBridge Journal")
+                .setContentText(text + " · " + lastResult)
+                .setContentIntent(open)
+                .setOngoing(true)
+                .build();
+    }
+
+    private String startInForeground() {
+        int all = ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE | ServiceInfo.FOREGROUND_SERVICE_TYPE_PHONE_CALL
+                | ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE;
+        try {
+            startForeground(NOTE_ID, ongoing(), all);
+            return "microphone|phoneCall|connectedDevice";
+        } catch (RuntimeException e) {
+            J.log("fgs_full_refused", "error", e.toString());
+        }
+        try {
+            startForeground(NOTE_ID, ongoing(), ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE);
+            return "connectedDevice only (open the app to allow recording)";
+        } catch (RuntimeException e) {
+            J.log("fgs_refused", "error", e.toString());
+            return "none";
+        }
+    }
+
+    private void updateNote() {
+        getSystemService(NotificationManager.class).notify(NOTE_ID, ongoing());
+    }
+
+    private void note(String title, String text) {
+        Notification n = new Notification.Builder(this, CHANNEL_NOTES)
+                .setSmallIcon(android.R.drawable.stat_notify_error)
+                .setContentTitle(title)
+                .setContentText(text)
+                .setAutoCancel(true)
+                .build();
+        getSystemService(NotificationManager.class).notify(2, n);
+    }
+
+    private void pruneAudio() {
+        File dir = new File(getExternalFilesDir(null), "journal");
+        File[] files = dir.listFiles();
+        if (files == null) return;
+        long cutoff = System.currentTimeMillis() - J.AUDIO_KEEP_MS;
+        for (File f : files) {
+            if (f.lastModified() < cutoff) {
+                //noinspection ResultOfMethodCallIgnored
+                f.delete();
+            }
+        }
+    }
+}

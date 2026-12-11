@@ -1,0 +1,73 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  LarkBridge Journal: the phone side of the car's voice journal (docs/plan-voice-journal.md).
+  The S31 sends AT+XAPL=LB-ACTION-00NN; Android broadcasts it to apps as a vendor-specific headset
+  event. Action 4 starts a session: a self-managed call that dials no one routes the bridge's
+  Bluetooth mic to this app, which records it; action 5 ends it. The recording is transcribed on
+  the phone and appended to a Google Doc through the user's own Apps Script web app.
+  Other actions (1-3) are relayed to Tasker as the broadcast dev.larkbridge.journal.ACTION.
+-->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="dev.larkbridge.journal"
+    android:versionCode="1"
+    android:versionName="0.1.0">
+
+    <uses-sdk android:minSdkVersion="33" android:targetSdkVersion="34" />
+
+    <!-- normal -->
+    <uses-permission android:name="android.permission.MANAGE_OWN_CALLS" />
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_PHONE_CALL" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <!-- runtime -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+
+    <application
+        android:label="LarkBridge Journal"
+        android:icon="@android:drawable/ic_btn_speak_now"
+        android:allowBackup="false">
+
+        <activity
+            android:name=".MainActivity"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <!-- Test hooks for adb only: android.permission.DUMP is held by the shell, not by apps. -->
+        <receiver
+            android:name=".ControlReceiver"
+            android:exported="true"
+            android:permission="android.permission.DUMP">
+            <intent-filter>
+                <action android:name="dev.larkbridge.journal.SIM" />
+                <action android:name="dev.larkbridge.journal.STATUS" />
+                <action android:name="dev.larkbridge.journal.FLUSH" />
+                <action android:name="dev.larkbridge.journal.TRANSCRIBE" />
+            </intent-filter>
+        </receiver>
+
+        <service
+            android:name=".JournalConnectionService"
+            android:exported="true"
+            android:permission="android.permission.BIND_TELECOM_CONNECTION_SERVICE">
+            <intent-filter>
+                <action android:name="android.telecom.ConnectionService" />
+            </intent-filter>
+        </service>
+
+        <service
+            android:name=".JournalService"
+            android:exported="false"
+            android:foregroundServiceType="microphone|phoneCall|connectedDevice" />
+    </application>
+</manifest>

@@ -1,0 +1,49 @@
+# LarkBridge Journal (phone companion)
+
+Voice journal for the car: press the CR-V's Voice button, say the tag for (732) 555-0104 ("Journal"),
+wait for the beep, speak, then hang up with the wheel button. The entry is transcribed on the
+phone and appended to a Google Doc as `YYYY-MM-DD HH:MM — <text>`.
+
+How it works (see `docs/plan-voice-journal.md` and the firmware's `JOURNAL` logs):
+
+1. The 32UE answers the car's dial, shows the car a call (dialing, alerting, active) and keeps the
+   car's SCO open, so the car mic streams to the bridge.
+2. The S31 brings up the phone's HFP and sends `AT+XAPL=LB-ACTION-0004`. Android delivers it to this
+   app as a vendor-specific headset event.
+3. The app places a self-managed Telecom call. Android opens SCO to the bridge, and the app records
+   the uplink (Lark mic if on, else the car mic) to `files/journal/<id>.wav` (16 kHz WAV). The S31
+   beeps "speak now" when the link is up and hides the app's call from the car.
+4. The car's hang-up ends the session. The S31 closes the audio link (the phone answers no AT
+   while it is open) and sends `LB-ACTION-0005`. The app ends its call, transcribes the WAV with
+   Android's speech recognizer (fed in real time: faster feeds fail or garble), queues the entry
+   and posts it to the Apps Script web app when online.
+
+Other actions (1-3, voice tags 555-0101..0103) are relayed as the broadcast
+`dev.larkbridge.journal.ACTION` (int extra `action`) for Tasker.
+
+## Build and install
+
+    ./build.sh                       # WSL; build/larkbridge-journal-debug.apk
+    adb install -r -g build/larkbridge-journal-debug.apk
+
+Open the app once: it asks for the microphone, Bluetooth and notification permissions and starts
+its foreground service (the service must be started from the app to get microphone access).
+
+## Google Doc setup
+
+1. script.google.com: New project, paste `apps-script/Code.gs`.
+2. Project Settings, Script Properties: `TOKEN` = the token from the app's "Copy token" button.
+3. Deploy, New deployment, Web app: execute as Me, access Anyone. Copy the `/exec` URL.
+4. Paste the URL in the app and tap Save URL. Queued entries are sent at once.
+
+The first entry creates the Doc "LarkBridge Journal" in your Drive. Retries never duplicate a line.
+Keep the token and URL private (they allow appending to the Doc).
+
+## adb test hooks (DUMP permission)
+
+    am broadcast -n dev.larkbridge.journal/.ControlReceiver -a dev.larkbridge.journal.SIM --ei action 4
+    am broadcast -n dev.larkbridge.journal/.ControlReceiver -a dev.larkbridge.journal.STATUS
+    am broadcast -n dev.larkbridge.journal/.ControlReceiver -a dev.larkbridge.journal.FLUSH
+    am broadcast -n dev.larkbridge.journal/.ControlReceiver -a dev.larkbridge.journal.TRANSCRIBE --es file X.wav
+
+Logs: `adb logcat -s LBJournal` (JSON lines; also `files/journal.log`).
