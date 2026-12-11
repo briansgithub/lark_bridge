@@ -105,11 +105,14 @@ Bench: rig blocked -> `car absent`, wanted `none` 10 s later; unblocked -> back 
 - 32UE: if the S31 reports no phone for 30 s, release the car and stop paging it;
   page the car again when the phone returns. Keep the boot listen window.
 - Make sure local drops don't count as strikes.
-- Deadlock guard: with both sides released, nothing pages. The car (or a fresh
-  32UE boot) bringing the car up, or the phone connecting to the S31, must restart
-  the chain. So the S31 keeps an inbound phone connection for 60 s even with no car
-  (gives the 32UE time to page the car), and the 32UE pages the car whenever the
-  S31 reports a phone.
+- Deadlock guard: the S31 keeps an inbound phone connection for 60 s with no car,
+  giving the 32UE time to page the car. A fresh 32UE boot or an inbound car
+  connection can also restart the chain.
+- If the 32UE deliberately released the car after losing the phone, it signals
+  that reason to the S31. The S31 retries the bonded phone for A2DP for up to 60 s
+  using the existing reconnect pacing and manual-disconnect suppression. A normal
+  car outage does not start this window. After expiry, the phone or car must
+  initiate. This retry was added in f2da45d and still needs bench verification.
 
 Exit (bench): unplug the car side (rig) → phone released within ~10 s and plays on
 its own speaker; reconnect within ~10 s of the rig returning. Same for the 32UE
