@@ -204,7 +204,7 @@ public final class JournalService extends Service {
             if (action == J.ACTION_JOURNAL || action == J.ACTION_PLAN) {
                 startSession(action == J.ACTION_PLAN);
             } else if (action == J.ACTION_JOURNAL_END) {
-                endSession("the car hung up");
+                endSession("bridge".equals(from) ? "the car hung up" : "stopped on the phone (" + from + ")");
             } else if (action >= 0) {
                 Intent relay = new Intent(J.RELAY_ACTION);
                 relay.putExtra("action", action);
