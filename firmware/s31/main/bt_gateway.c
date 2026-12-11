@@ -633,6 +633,12 @@ static atomic_bool s_journal_sco;        /* the phone's audio link came up in th
 static _Atomic uint32_t s_journal_id;    /* the output's command id of the start */
 static _Atomic uint32_t s_journal_sco_deadline_ms;
 static _Atomic uint32_t s_journal_end_ms; /* 0, or when the last session ended */
+/* The speak-now beep waits until the car's call audio is open: the output shows the car the call
+ * active 2.5 s after its dial. With the phone's HFP already up (Lark on) the phone's link opened
+ * 1 s after the dial and the beep was lost (car, 12-11). */
+#define S31_JOURNAL_BEEP_AFTER_MS 4000U
+static _Atomic uint32_t s_journal_start_ms;
+static _Atomic uint32_t s_journal_beep_at_ms; /* 0, or when the speak-now beep is due */
 
 static bool phone_slc_up(void)
 {
@@ -736,6 +742,8 @@ static esp_err_t phone_action_request(const bridge_call_command_t *command)
         atomic_store_explicit(&s_journal_sco, false, memory_order_release);
         atomic_store_explicit(&s_journal_id, command->id, memory_order_release);
         atomic_store_explicit(&s_journal_end_ms, 0U, memory_order_release);
+        atomic_store_explicit(&s_journal_beep_at_ms, 0U, memory_order_release);
+        atomic_store_explicit(&s_journal_start_ms, now_ms(), memory_order_release);
         atomic_store_explicit(&s_journal, true, memory_order_release);
         ESP_LOGI(TAG, "JOURNAL start (id=%u)", command->id);
     } else if (action == BRIDGE_ACTION_JOURNAL_END) {
@@ -778,6 +786,14 @@ bool s31_bt_phone_action_wants_hfp(void)
 /* Worker tick: send a waiting action once HFP is up (or give up), then the rest level. */
 static void phone_action_tick(uint32_t current_ms)
 {
+    uint32_t beep_at = atomic_load_explicit(&s_journal_beep_at_ms, memory_order_acquire);
+    if (beep_at != 0U && (int32_t)(current_ms - beep_at) >= 0) {
+        atomic_store_explicit(&s_journal_beep_at_ms, 0U, memory_order_release);
+        if (atomic_load_explicit(&s_journal, memory_order_acquire)) {
+            s31_audio_router_beep(S31_JOURNAL_GO_BEEP_HZ, S31_JOURNAL_GO_BEEP_MS);
+            ESP_LOGI(TAG, "JOURNAL speak-now beep");
+        }
+    }
     uint32_t pending = atomic_load_explicit(&s_action_pending, memory_order_acquire);
     if (pending != 0U) {
         if (phone_slc_up()) {
@@ -1156,8 +1172,15 @@ static void hfp_callback(esp_hf_client_cb_event_t event, esp_hf_client_cb_param_
             ESP_LOGI(TAG, "HFP audio connected at %lu Hz", (unsigned long)rate);
             if (atomic_load_explicit(&s_journal, memory_order_acquire)) {
                 atomic_store_explicit(&s_journal_sco, true, memory_order_release);
-                s31_audio_router_beep(S31_JOURNAL_GO_BEEP_HZ, S31_JOURNAL_GO_BEEP_MS);
-                ESP_LOGI(TAG, "JOURNAL the phone's audio link is up: speak-now beep");
+                uint32_t now = now_ms();
+                uint32_t due = atomic_load_explicit(&s_journal_start_ms, memory_order_acquire) +
+                               S31_JOURNAL_BEEP_AFTER_MS;
+                if ((int32_t)(due - now) < 0) {
+                    due = now;
+                }
+                atomic_store_explicit(&s_journal_beep_at_ms, due | 1U, memory_order_release);
+                ESP_LOGI(TAG, "JOURNAL the phone's audio link is up: speak-now beep in %ld ms",
+                         (long)(int32_t)(due - now));
             }
         } else if (parameter->audio_stat.state == ESP_HF_CLIENT_AUDIO_STATE_DISCONNECTED) {
             atomic_store(&s_hfp_audio_connected, false);
