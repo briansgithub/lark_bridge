@@ -31,6 +31,36 @@ the old Tasker battery-level profiles), 06 Hotspot On, 07 Hotspot Off, 08 Cheape
 once: 01 moves to 04 (00 to 05) if free, else it is logged (`commands_migrate_dropped`) and kept
 in the `commands_dropped` setting.
 
+## Quick Journal (phone mic, away from the car)
+
+A second launcher entry, **Quick Journal**, records a journal entry with the phone's own microphone
+(no call, no Bluetooth). The entry is transcribed, queued and uploaded exactly like a car entry; its
+queue record just carries an extra `"source": "phone"` field, and the Apps Script ignores it.
+
+Quick Tap setup (Pixel): Settings > System > Gestures > Quick Tap > turn on "Use Quick Tap", choose
+**Open app**, tap the gear, pick **Quick Journal** (not "LarkBridge Journal"). Then double-tap the back
+of the phone. A short click and beep means it is recording. Voice assistants can also "open Quick Journal".
+
+Open the main app once first so it holds the microphone, notification and Bluetooth permissions. If one
+is missing, Quick Journal toasts and opens the main app to ask.
+
+Stopping (any of these saves the entry):
+
+- Silence: about 4.5 s of quiet after you have started speaking. (If nothing is heard for 15 s, the
+  session is dropped and nothing is saved.)
+- The **Stop** button in the "Recording a journal entry (phone mic)" notification.
+- Double-tap again (launching Quick Journal while a phone session is recording stops and saves it).
+- Length cap of 10 minutes.
+
+A double click and a double beep confirm the stop. The beep follows the notification volume; with the
+phone on silent only the haptic plays.
+
+Quick Journal does nothing (a toast and a heavy haptic) while the car is in use: a car journal is
+recording, or the Bluetooth bridge (a device named `LarkBridge...`) is connected to the phone.
+
+To try it without Quick Tap: `adb shell am start -n dev.larkbridge.journal/.QuickJournalActivity`
+(run it again to stop). Logs: `adb logcat -s LBJournal` (`phone_session_*`, `quick_journal_*`).
+
 ## Build and install
 
     ./build.sh                       # WSL; build/larkbridge-journal-debug.apk
