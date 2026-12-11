@@ -72,7 +72,7 @@ static uint32_t s_role_asks;   /* control task only: central requests during thi
 static uint32_t s_role_read_ms; /* control task only */
 static bool s_sco_seen;        /* control task only: SCO was up during this call */
 
-/* Voice journal (car voice tag 555-0104; bridge_call.h, docs/plan-voice-journal.md). The car is
+/* Voice journal (car voice tag 555-0100; bridge_call.h, docs/plan-voice-journal.md). The car is
  * shown a call of its own, whatever call_fwd says: OK to the ATD, dialing, alerting, then active
  * JOURNAL_ACTIVE_AFTER_MS later (the order the 12-11 car spike held for 3.5 min), with the car's
  * SCO kept open, which the CR-V needs (no SCO = "Handset Mode", and its hang-up sends nothing).

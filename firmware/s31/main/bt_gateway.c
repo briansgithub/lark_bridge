@@ -602,7 +602,9 @@ static void call_at_response(esp_hf_at_response_code_t code, esp_hf_cme_err_t cm
  * to apps: AT+XAPL=LB-ACTION-NN,0 as VENDOR_SPECIFIC_HEADSET_EVENT (category companyid.76,
  * which Tasker's Intent Received cannot match), and AT+IPHONEACCEV level as
  * BATTERY_LEVEL_CHANGED (Tasker can). A level repeated unchanged is not broadcast, so actions
- * 0..8 send their level and, S31_ACTION_REST_MS later, the rest level 9.
+ * 0..8 send their level and, S31_ACTION_REST_MS later, the rest level 9. The journal's start
+ * and end (actions 0 and 1) send the XAPL only: level 0 would show a flat bridge battery, and
+ * level 1 is an old Tasker battery-level command.
  *
  * The phone's HFP may be down (Lark off, no call forwarding): the action then waits up to
  * S31_ACTION_WAIT_MS while presence brings HFP up for it, and HFP stays wanted
@@ -652,6 +654,13 @@ static void phone_action_tone(bool ok)
                           ok ? S31_ACTION_OK_BEEP_MS : S31_ACTION_FAIL_BEEP_MS);
 }
 
+/* Whether an action also goes out as a battery level (see above). */
+static bool phone_action_has_level(unsigned action)
+{
+    return action < S31_ACTION_LEVELS && action != BRIDGE_ACTION_JOURNAL &&
+           action != BRIDGE_ACTION_JOURNAL_END;
+}
+
 static void phone_action_send(unsigned action)
 {
     char text[24];
@@ -662,7 +671,8 @@ static void phone_action_send(unsigned action)
     atomic_store_explicit(&s_action_last, action, memory_order_release);
     atomic_store_explicit(&s_action_await_reply, true, memory_order_release);
     esp_err_t result = esp_hf_client_send_xapl(text, 0U);
-    if (result == ESP_OK && action < S31_ACTION_LEVELS) {
+    bool level = phone_action_has_level(action);
+    if (result == ESP_OK && level) {
         result = esp_hf_client_send_iphoneaccev(action, false);
         atomic_store_explicit(&s_action_rest_ms, (sent_ms + S31_ACTION_REST_MS) | 1U,
                               memory_order_release);
@@ -671,7 +681,7 @@ static void phone_action_send(unsigned action)
                           (sent_ms + S31_ACTION_REST_MS + S31_ACTION_HOLD_MS) | 1U,
                           memory_order_release);
     ESP_LOGI(TAG, "PHONEACTION %u: AT+XAPL=%s%s: %s", action, text,
-             action < S31_ACTION_LEVELS ? " + battery level" : " (no battery level)",
+             level ? " + battery level" : " (no battery level)",
              esp_err_to_name(result));
     if (result != ESP_OK) {
         atomic_store_explicit(&s_action_await_reply, false, memory_order_release);
