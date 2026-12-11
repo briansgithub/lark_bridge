@@ -18,6 +18,7 @@
     <!-- normal -->
     <uses-permission android:name="android.permission.MANAGE_OWN_CALLS" />
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+    <uses-permission android:name="android.permission.VIBRATE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_PHONE_CALL" />
@@ -65,6 +66,24 @@
             android:name=".MainActivity"
             android:exported="true"
             android:windowSoftInputMode="adjustResize">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <!-- "Quick Journal": a second launcher entry with no UI, for Quick Tap > Open app. It starts (or, if
+             one is recording, stops) a phone-mic journal session in JournalService and finishes. -->
+        <activity
+            android:name=".QuickJournalActivity"
+            android:label="Quick Journal"
+            android:icon="@mipmap/ic_quick_journal"
+            android:roundIcon="@mipmap/ic_quick_journal"
+            android:theme="@style/Theme.LarkBridge.Quick"
+            android:exported="true"
+            android:taskAffinity=""
+            android:excludeFromRecents="true"
+            android:noHistory="true">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />

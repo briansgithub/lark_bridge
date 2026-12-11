@@ -13,6 +13,7 @@ import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.pm.PackageManager;
 import android.content.pm.ServiceInfo;
+import android.graphics.drawable.Icon;
 import android.net.ConnectivityManager;
 import android.net.Network;
 import android.os.Handler;
@@ -45,6 +46,13 @@ public final class JournalService extends Service {
     private static final String CHANNEL_NOTES = "journal-notes";
     private static final int NOTE_ID = 1;
     private static final long RETRY_MS = 15L * 60L * 1000L;
+    /** Intent actions for the phone-mic session (in-app only: this service is not exported). */
+    static final String ACTION_PHONE_TOGGLE = "dev.larkbridge.journal.PHONE_TOGGLE";
+    static final String ACTION_PHONE_STOP = "dev.larkbridge.journal.PHONE_STOP";
+    private static final long PHONE_MAX_MS = 10L * 60L * 1000L;
+    private static final long PHONE_SILENCE_MS = 4500L;
+    private static final long PHONE_NO_SPEECH_MS = 15000L;
+    private static final long PHONE_START_DELAY_MS = 350L; /* the start cue must not be recorded */
 
     static volatile JournalService instance;
     static volatile Runnable onStateChanged;
@@ -75,6 +83,14 @@ public final class JournalService extends Service {
     private final Runnable maxLength = () -> endSession("time limit on the phone");
     private int transcribing;
     private String lastResult = "none yet";
+
+    /* The phone-mic session (main thread): separate from the car session above. */
+    private String phoneId;
+    private long phoneStart;
+    private File phoneWav;
+    private PhoneRecorder phoneRecorder;
+    private PowerManager.WakeLock phoneWake;
+    private final Runnable phoneBegin = this::beginPhoneRecording;
 
     private final BroadcastReceiver vendor = new BroadcastReceiver() {
         @Override
@@ -123,6 +139,8 @@ public final class JournalService extends Service {
         getSystemService(ConnectivityManager.class).registerDefaultNetworkCallback(network);
         wake = getSystemService(PowerManager.class).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK,
                 "LarkBridgeJournal:session");
+        phoneWake = getSystemService(PowerManager.class).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK,
+                "LarkBridgeJournal:phone");
         main.postDelayed(retry, RETRY_MS);
         pruneAudio();
         J.log("service_start", "fgs", fgs, "pending", uploader.pending(),
@@ -136,11 +154,19 @@ public final class JournalService extends Service {
         if (intent != null && intent.hasExtra("sim_action")) {
             onAction(intent.getIntExtra("sim_action", -1), "adb");
         }
+        if (intent != null && ACTION_PHONE_TOGGLE.equals(intent.getAction())) {
+            if (phoneId != null) stopPhoneSession("second quick tap");
+            else startPhoneSession();
+        } else if (intent != null && ACTION_PHONE_STOP.equals(intent.getAction())) {
+            stopPhoneSession("stop button");
+        }
         return START_STICKY;
     }
 
     @Override
     public void onDestroy() {
+        if (phoneRecorder != null) phoneRecorder.finish("app stopped"); /* the WAV is kept, not queued */
+        if (phoneWake.isHeld()) phoneWake.release();
         endSession("app stopped");
         unregisterReceiver(vendor);
         getSystemService(ConnectivityManager.class).unregisterNetworkCallback(network);
@@ -180,6 +206,7 @@ public final class JournalService extends Service {
     }
 
     private void startSession() {
+        if (phoneId != null) stopPhoneSession("the car started a journal");
         if (sessionId != null || pending != null) {
             J.log("session_already_on", "id", sessionId != null ? sessionId : pending[0]);
             return;
@@ -208,6 +235,87 @@ public final class JournalService extends Service {
         } catch (RuntimeException e) {
             endSession("journal call: " + e);
         }
+    }
+
+    // ---------------------------------------------------------------- phone-mic session
+
+    /** Quick Journal (the phone's own microphone; no call, no SCO). Never starts over a car session. */
+    private void startPhoneSession() {
+        if (sessionId != null || pending != null) {
+            J.log("phone_session_refused", "why", "car session");
+            Cues.refused(this);
+            return;
+        }
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            note("Journal not recorded", "Microphone permission is off. Open LarkBridge Journal.");
+            J.log("phone_session_refused", "why", "no RECORD_AUDIO");
+            return;
+        }
+        phoneStart = System.currentTimeMillis();
+        phoneId = new SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(new Date(phoneStart));
+        File dir = new File(getExternalFilesDir(null), "journal");
+        //noinspection ResultOfMethodCallIgnored
+        dir.mkdirs();
+        phoneWav = new File(dir, "phone-" + phoneId + ".wav");
+        /* Re-assert the microphone foreground type now, while Quick Journal's activity is visible:
+         * Android 14 only lets a visible app (or a service started from one) hold the microphone. */
+        String fgs = startInForeground();
+        if (!fgs.startsWith("microphone")) {
+            phoneId = null;
+            note("Journal not recorded", "Android refused microphone access. Open LarkBridge Journal and try again.");
+            J.log("phone_session_refused", "why", "fgs " + fgs);
+            updateNote();
+            return;
+        }
+        phoneWake.acquire(PHONE_MAX_MS + 60000L);
+        J.log("phone_session_start", "id", phoneId);
+        updateNote();
+        Cues.start(this);
+        main.postDelayed(phoneBegin, PHONE_START_DELAY_MS);
+    }
+
+    private void beginPhoneRecording() {
+        if (phoneId == null) return;
+        phoneRecorder = new PhoneRecorder(this, phoneWav, PHONE_SILENCE_MS, PHONE_NO_SPEECH_MS, PHONE_MAX_MS,
+                (r, why, error) -> main.post(() -> onPhoneEnded(r, why, error)));
+        phoneRecorder.start();
+    }
+
+    private void stopPhoneSession(String why) {
+        if (phoneId == null) return;
+        J.log("phone_session_stop", "id", phoneId, "why", why);
+        if (phoneRecorder != null) {
+            phoneRecorder.finish(why); /* -> onPhoneEnded */
+            return;
+        }
+        main.removeCallbacks(phoneBegin); /* stopped before the recorder started */
+        phoneId = null;
+        if (phoneWake.isHeld()) phoneWake.release();
+        Cues.stop(this);
+        updateNote();
+    }
+
+    private void onPhoneEnded(PhoneRecorder r, String why, String error) {
+        if (r != phoneRecorder) return;
+        final String id = phoneId;
+        final long start = phoneStart;
+        phoneRecorder = null;
+        phoneId = null;
+        if (phoneWake.isHeld()) phoneWake.release();
+        Cues.stop(this);
+        double seconds = r.seconds();
+        if (error != null) note("Journal recording problem", error);
+        if (seconds < 0.5 || r.rms() <= 0 || PhoneRecorder.NO_SPEECH.equals(why)) {
+            J.log("phone_session_discarded", "id", id, "why", why, "seconds", seconds, "error", error);
+            //noinspection ResultOfMethodCallIgnored
+            r.file.delete();
+            lastResult = PhoneRecorder.NO_SPEECH.equals(why) ? "phone: nothing heard" : "phone: not recorded";
+            updateNote();
+            return;
+        }
+        String ended = PhoneRecorder.SILENCE.equals(why) ? "silence on the phone"
+                : PhoneRecorder.TIME_LIMIT.equals(why) ? "time limit on the phone" : why + " on the phone";
+        queueEntry(id, start, ended, r.file, seconds, r.rms(), error, "phone");
     }
 
     /** From the ConnectionService (main thread). */
@@ -290,9 +398,14 @@ public final class JournalService extends Service {
             updateNote();
             return;
         }
+        queueEntry(id, start, why, r.file, seconds, r.rms(), recorderError, null);
+    }
+
+    /** Transcribes a finished WAV and queues the entry. source: null for the car, "phone" for the phone mic. */
+    private void queueEntry(final String id, final long start, final String why, final File wav,
+            final double seconds, final double rms, final String recorderError, final String source) {
         transcribing++;
         updateNote();
-        final File wav = r.file;
         Transcriber.run(this, main, wav, seconds, (text, engine, error) -> {
             transcribing--;
             String body;
@@ -315,11 +428,12 @@ public final class JournalService extends Service {
                 entry.put("engine", engine);
                 entry.put("ended", why);
                 if (recorderError != null) entry.put("recorder_error", recorderError);
+                if (source != null) entry.put("source", source);
             } catch (JSONException e) {
                 throw new IllegalStateException(e);
             }
             J.log("entry", "id", id, "seconds", Math.round(seconds), "chars", body.length(),
-                    "engine", engine, "rms", Math.round(r.rms()));
+                    "engine", engine, "rms", Math.round(rms));
             if (!keep) {
                 J.log("audio_deleted", "file", wav.getName(), "ok", wav.delete());
             }
@@ -380,6 +494,10 @@ public final class JournalService extends Service {
 
     boolean isRecording() { return sessionId != null; }
 
+    boolean isPhoneRecording() { return phoneId != null; }
+
+    boolean isCarSessionActive() { return sessionId != null; }
+
     long recordingSeconds() {
         if (sessionId == null) return 0;
         if (recorder != null && recorder.frames() > 0) return Math.round(recorder.seconds());
@@ -397,7 +515,7 @@ public final class JournalService extends Service {
     String status() {
         return "session " + (sessionId != null ? sessionId + " (recording " + (recorder != null
                 ? Math.round(recorder.seconds()) + " s" : "starting") + ")" : "idle")
-                + "; transcribing " + transcribing + "; waiting to upload " + uploader.pending()
+                + "; phone " + (phoneId != null ? phoneId : "idle") + "; transcribing " + transcribing + "; waiting to upload " + uploader.pending()
                 + "; last: " + lastResult + "; web app " + (J.url(this).isEmpty() ? "NOT SET" : "set");
     }
 
@@ -416,13 +534,21 @@ public final class JournalService extends Service {
                 PendingIntent.FLAG_IMMUTABLE);
         String text = sessionId != null ? "Recording a journal entry" : "Waiting for the car's Journal tag";
         if (sessionId == null && transcribing > 0) text = "Transcribing";
-        return new Notification.Builder(this, CHANNEL)
+        if (sessionId == null && phoneId != null) text = "Recording a journal entry (phone mic)";
+        Notification.Builder b = new Notification.Builder(this, CHANNEL)
                 .setSmallIcon(R.drawable.ic_stat_journal)
                 .setContentTitle("LarkBridge Journal")
                 .setContentText(text + " · " + lastResult)
                 .setContentIntent(open)
-                .setOngoing(true)
-                .build();
+                .setOngoing(true);
+        if (phoneId != null) {
+            PendingIntent stop = PendingIntent.getService(this, 1,
+                    new Intent(this, JournalService.class).setAction(ACTION_PHONE_STOP), PendingIntent.FLAG_IMMUTABLE);
+            b.addAction(new Notification.Action.Builder(Icon.createWithResource(this, R.drawable.ic_stop),
+                    "Stop", stop).build());
+            b.setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE);
+        }
+        return b.build();
     }
 
     private String startInForeground() {
