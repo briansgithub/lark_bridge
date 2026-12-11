@@ -1,0 +1,77 @@
+#pragma once
+
+#include <stdint.h>
+
+enum {
+    S31_LARK_USB_VID = 0x3547,
+    S31_LARK_USB_PID = 0x0407,
+
+    S31_AUDIO_SAMPLE_RATE_HZ = 48000,
+    S31_AUDIO_CHANNELS = 2,
+    S31_AUDIO_BITS_PER_SAMPLE = 16,
+
+    S31_I2S_BCLK_GPIO = 47,
+    S31_I2S_WS_GPIO = 48,
+    S31_I2S_DATA_GPIO = 45,
+
+    S31_LINK_UART_PORT = 1,
+    S31_LINK_UART_TX_GPIO = 43,
+    S31_LINK_UART_RX_GPIO = 44,
+    S31_LINK_UART_BAUD = 115200,
+
+    S31_LINK_HEARTBEAT_PERIOD_MS = 500,
+    S31_LINK_TIMEOUT_MS = 1400,
+
+    S31_BT_RECONNECT_INITIAL_MS = 6000,
+    S31_BT_RECONNECT_PEER_PROFILE_MS = 2000,
+    S31_BT_RECONNECT_DISCONNECT_HOLD_MS = 6000,
+    S31_BT_RECONNECT_MAX_MS = 30000,
+    S31_BT_RECONNECT_STALL_MS = 10000,
+    S31_BT_RECONNECT_RECYCLE_STALLS = 2,
+    S31_BT_RECONNECT_RECYCLE_COOLDOWN_MS = 30000,
+    /* L2CAP tries Create_Connection 6 times per page; a full page of 0x0b
+     * ("connection exists") with no profile up means an orphaned ACL. */
+    S31_BT_CONN_EXISTS_RECYCLE = 6,
+    /* After a reset that cut a live link, the phone keeps the stale ACL
+     * until its link supervision timeout (the Pixel negotiates 8000 slots,
+     * 5 s). Paging it before then fails with HCI 0x0B ("connection already
+     * exists") and leaves Bluedroid ignoring later connect requests (D4).
+     * The reconnect task starts about 0.8 s after boot, so this places the
+     * first page about 6 s after reset. */
+    S31_BT_RECONNECT_BOOT_HOLD_MS = 5000,
+    /* Two user disconnects (HCI 0x13 from the phone) without a sustained
+     * connection in between mean "stop paging me" until power cycle. */
+    S31_BT_INTENTIONAL_DISCONN_LIMIT = 2,
+    S31_BT_INTENTIONAL_DISCONN_RESET_MS = 120000,
+    S31_BT_HCI_REMOTE_USER_TERMINATED = 0x13,
+
+    /* Adaptive profiles (docs/plan-adaptive-profiles.md). */
+    S31_PRESENCE_CAR_ABSENT_MS = 10000,  /* car link down this long = no car */
+    S31_PRESENCE_MIC_LIVE_MS = 1000,     /* Lark signal this long = mic live */
+    S31_PRESENCE_MIC_ABSENT_MS = 10000,  /* no Lark signal this long = no mic */
+    S31_PRESENCE_GRACE_CONFIRM_MS = 2000, /* in a call: loss this long starts the beep */
+    S31_PRESENCE_GRACE_MS = 15000,       /* in a call: loss this long moves the call */
+    /* After a mid-call drop the phone's call state is invisible (it lives on
+     * HFP), so HFP only returns once the mic has been live this long. */
+    S31_PRESENCE_REARM_MS = 60000,
+    /* A flaky Lark (in and out of range) must not make the phone's headset
+     * connect and drop over and over: after a second mic-loss drop within the
+     * window, HFP only returns once the mic has been live this long. */
+    S31_PRESENCE_REPEAT_DROP_WINDOW_MS = 300000,
+    S31_PRESENCE_SLOW_RETURN_MS = 30000,
+    /* A phone that connects while no car is present is kept this long, so the
+     * 32UE can bring the car up (it pages the car when it sees a phone). */
+    S31_PRESENCE_INBOUND_HOLD_MS = 60000,
+    /* An unwanted profile must be up this long before we drop it (lets the
+     * phone finish connecting) and drops repeat at most this often. */
+    S31_PRESENCE_DROP_SETTLE_MS = 3000,
+    S31_PRESENCE_DROP_RETRY_MS = 5000,
+    /* Mic lost in a call: one alert beep on the car speakers. */
+    S31_ALERT_BEEP_HZ = 880,
+    S31_ALERT_BEEP_MS = 400,
+    S31_ALERT_BEEP_DBFS = -12,
+    /* A flaky mic in a call must not beep every few seconds: one beep per minute. */
+    S31_ALERT_BEEP_MIN_GAP_MS = 60000,
+};
+
+#define S31_BT_DEVICE_NAME "LarkBridge"

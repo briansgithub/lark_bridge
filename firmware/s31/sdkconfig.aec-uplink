@@ -1,0 +1,3 @@
+# Car/bench overlay: send echo-cancelled Lark audio to the phone during calls.
+# Apply after sdkconfig.aec-fd (engine + PSRAM). Unqualified: see Kconfig help.
+CONFIG_LARKBRIDGE_S31_EXPERIMENTAL_AEC_UPLINK=y

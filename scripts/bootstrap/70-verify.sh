@@ -124,10 +124,17 @@ if [ "$call_controller" = usb-bt500 ]; then
     } || {
         bad "strict USB call-controller identity failed: $controller_report"
     }
-    for unit in bridge-btwatchdog@call.service; do
-        if systemctl is-active --quiet "$unit"; then ok "$unit active"; else bad "$unit inactive"; fi
-        if systemctl is-enabled --quiet "$unit"; then ok "$unit enabled"; else bad "$unit disabled"; fi
-    done
+    call_watchdog_unit=bridge-btwatchdog@call.service
+    if systemctl is-active --quiet "$call_watchdog_unit"; then
+        ok "$call_watchdog_unit active"
+    else
+        bad "$call_watchdog_unit inactive"
+    fi
+    if systemctl is-enabled --quiet "$call_watchdog_unit"; then
+        ok "$call_watchdog_unit enabled"
+    else
+        bad "$call_watchdog_unit disabled"
+    fi
     call_address="$(python3 "$SOURCE_ROOT/pi/bridged/controller_roles.py" \
         --policy final-usb resolve call --field address 2>/dev/null || true)"
     call_radio="$(bluetoothctl show "$call_address" 2>/dev/null || true)"
