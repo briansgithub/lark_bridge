@@ -634,7 +634,9 @@ static void phone_action_tone(bool ok)
 static void phone_action_send(unsigned action)
 {
     char text[24];
-    (void)snprintf(text, sizeof(text), "LB-ACTION-%02u", action);
+    /* esp_hf_client_send_xapl() rejects anything but exactly
+     * ESP_BT_HF_AT_SEND_XAPL_LEN (14) characters: "LB-ACTION-0001". */
+    (void)snprintf(text, sizeof(text), "LB-ACTION-%04u", action % 10000U);
     uint32_t sent_ms = now_ms();
     atomic_store_explicit(&s_action_await_reply, true, memory_order_release);
     esp_err_t result = esp_hf_client_send_xapl(text, 0U);
