@@ -285,10 +285,13 @@ public final class JournalService extends Service {
         Transcriber.run(this, main, wav, seconds, (text, engine, error) -> {
             transcribing--;
             String body;
+            /* The audio is kept only when the transcription failed (it is then the only copy of
+             * the note), or with adb CONFIG --ez keep_audio true. */
+            boolean keep = text == null || J.prefs(this).getBoolean("keep_audio", false);
             if (text != null && !text.trim().isEmpty()) {
                 body = text.trim();
             } else if (text != null) {
-                body = "(no words heard, " + Math.round(seconds) + " s; audio kept as " + wav.getName() + ")";
+                body = "(no words heard, " + Math.round(seconds) + " s)";
             } else {
                 body = "(not transcribed: " + error + "; audio kept as " + wav.getName() + ")";
             }
@@ -306,6 +309,9 @@ public final class JournalService extends Service {
             }
             J.log("entry", "id", id, "seconds", Math.round(seconds), "chars", body.length(),
                     "engine", engine, "rms", Math.round(r.rms()));
+            if (!keep) {
+                J.log("audio_deleted", "file", wav.getName(), "ok", wav.delete());
+            }
             lastResult = "queued " + entry.optString("ts");
             updateNote();
             uploader.enqueue(entry);

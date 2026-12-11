@@ -58,4 +58,6 @@ Keep the token and URL private (they allow appending to the Doc).
     am broadcast -n dev.larkbridge.journal/.ControlReceiver -a dev.larkbridge.journal.CONFIG --es url URL --es token HEX
     am broadcast -n dev.larkbridge.journal/.ControlReceiver -a dev.larkbridge.journal.TRANSCRIBE --es file X.wav
 
+Recordings are deleted once transcribed (kept only when transcription fails); `CONFIG --ez keep_audio true` keeps them (pruned after 30 days).
+
 Logs: `adb logcat -s LBJournal` (JSON lines; also `files/journal.log`).

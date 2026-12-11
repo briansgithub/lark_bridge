@@ -43,6 +43,11 @@ public final class ControlReceiver extends BroadcastReceiver {
             s.flush();
         } else if (a.endsWith(".CONFIG")) {
             config(ctx, s, intent.getStringExtra("url"), intent.getStringExtra("token"));
+            if (intent.hasExtra("keep_audio")) {
+                boolean keep = intent.getBooleanExtra("keep_audio", false);
+                J.prefs(ctx).edit().putBoolean("keep_audio", keep).apply();
+                J.log("config_keep_audio", "keep", keep);
+            }
             String tasks = intent.getStringExtra("tasks");
             if (tasks != null) {
                 J.prefs(ctx).edit().putString("tasks", tasks).apply();
