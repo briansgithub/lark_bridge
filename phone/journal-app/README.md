@@ -49,6 +49,10 @@ A second launcher entry, **Quick Journal**, records a journal entry with the pho
 (no call, no Bluetooth). The entry is transcribed, queued and uploaded exactly like a car entry; its
 queue record just carries an extra `"source": "phone"` field, and the Apps Script ignores it.
 
+Quick Settings tile (most reliable): swipe down twice, tap the pencil (Edit), drag **Quick Journal**
+into the active tiles. One tap starts a phone-mic entry, a second tap stops and saves it; the tile
+reads "Recording" while it records. It works from the lock screen (Android asks to unlock first).
+
 Quick Tap setup (Pixel): Settings > System > Gestures > Quick Tap > turn on "Use Quick Tap", choose
 **Open app**, tap the gear, pick **Quick Journal** (not "LarkBridge Journal"). Then double-tap the back
 of the phone. A short click and beep means it is recording. Voice assistants can also "open Quick Journal".
