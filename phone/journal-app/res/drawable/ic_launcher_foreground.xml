@@ -6,49 +6,46 @@
     android:viewportWidth="108"
     android:viewportHeight="108">
 
-    <!-- Five ascending voice waveform bars following the bridge span -->
+    <!-- Luminous amber-gold voice waveform gliding above the bridge -->
     <path
-        android:pathData="M33,52 L33,60.4"
-        android:strokeWidth="5.2"
-        android:strokeColor="#7DD3FC"
-        android:strokeLineCap="round" />
-    <path
-        android:pathData="M43.5,42.5 L43.5,56.7"
-        android:strokeWidth="5.2"
-        android:strokeColor="#BAE6FD"
-        android:strokeLineCap="round" />
-    <path
-        android:pathData="M54,34.5 L54,55.2"
-        android:strokeWidth="5.8"
-        android:strokeColor="#FFFFFF"
-        android:strokeLineCap="round" />
-    <path
-        android:pathData="M64.5,42.5 L64.5,56.7"
-        android:strokeWidth="5.2"
-        android:strokeColor="#BAE6FD"
-        android:strokeLineCap="round" />
-    <path
-        android:pathData="M75,52 L75,60.4"
-        android:strokeWidth="5.2"
-        android:strokeColor="#7DD3FC"
-        android:strokeLineCap="round" />
-
-    <!-- Luminous curved bridge arch beneath the waveform -->
-    <path
-        android:pathData="M29,73 Q54,59 79,73"
-        android:strokeWidth="4.8"
-        android:strokeLineCap="round">
+        android:pathData="M29,43 L35,43 C37.5,43 38.5,38.5 40.5,38.5 C42.5,38.5 43.2,45.5 45.2,45.5 C47.5,45.5 49,31.5 52,31.5 C55,31.5 56.5,49.5 59.5,49.5 C62,49.5 63.2,37 65.5,37 C67.5,37 68.5,43 71.5,43 L79,43"
+        android:strokeWidth="3.6"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round">
         <aapt:attr name="android:strokeColor">
             <gradient
                 android:type="linear"
                 android:startX="29"
-                android:startY="73"
+                android:startY="43"
                 android:endX="79"
-                android:endY="66">
-                <item android:color="#FF7A59" android:offset="0.0" />
-                <item android:color="#FFA756" android:offset="0.5" />
+                android:endY="38">
+                <item android:color="#FF9E44" android:offset="0.0" />
+                <item android:color="#FFBC58" android:offset="0.5" />
                 <item android:color="#FFD166" android:offset="1.0" />
             </gradient>
         </aapt:attr>
     </path>
+
+    <!-- Crisp white geometric bridge deck & arch -->
+    <path
+        android:pathData="M28,56 L80,56"
+        android:strokeWidth="2.8"
+        android:strokeColor="#FFFFFF"
+        android:strokeLineCap="round" />
+    <path
+        android:pathData="M28,61.5 L80,61.5"
+        android:strokeWidth="3.4"
+        android:strokeColor="#FFFFFF"
+        android:strokeLineCap="round" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M33,62 L36.8,62 L36.8,74.5 L34.8,76.5 L33,74.5 Z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M71.2,62 L75,62 L75,74.5 L73.2,76.5 L71.2,74.5 Z" />
+    <path
+        android:pathData="M35.5,74.5 Q54,53 72.5,74.5"
+        android:strokeWidth="3.2"
+        android:strokeColor="#FFFFFF"
+        android:strokeLineCap="round" />
 </vector>
