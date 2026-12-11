@@ -8,7 +8,7 @@ flash and monitor Windows serial ports. Keep the two IDF versions separate.
 | Target | ESP-IDF tag | Required commit |
 |---|---|---|
 | output ESP32 | `v6.0.2` | `7101770dc6db2667b3c477cc31365dd1acd6db4e` |
-| S31 gateway | `v6.1-rc1` | `44f0c59f7c81a72a5868a52d5f6dfbbf88829704` |
+| S31 gateway | `v6.1.1` | `051e4c4eb20346e043cdd47bc388fde75ff8af63` |
 
 Example one-time PowerShell setup, replacing the destination roots if necessary:
 
@@ -17,13 +17,20 @@ git clone --recursive --branch v6.0.2 https://github.com/espressif/esp-idf.git C
 git -C C:\Espressif\esp-idf-v6.0.2 rev-parse HEAD
 C:\Espressif\esp-idf-v6.0.2\install.ps1 esp32
 
-git clone --recursive --branch v6.1-rc1 https://github.com/espressif/esp-idf.git C:\Espressif\esp-idf-v6.1-rc1
-git -C C:\Espressif\esp-idf-v6.1-rc1 rev-parse HEAD
-C:\Espressif\esp-idf-v6.1-rc1\install.ps1 esp32s31
+git clone --recursive --branch v6.1.1 https://github.com/espressif/esp-idf.git C:\Espressif\esp-idf-v6.1.1
+git -C C:\Espressif\esp-idf-v6.1.1 rev-parse HEAD
+C:\Espressif\esp-idf-v6.1.1\install.ps1 esp32s31
 ```
 
-Stop if either printed commit differs from the table. The S31 target and IDF are prerelease; do not
-silently replace the RC with a floating branch.
+Stop if either printed commit differs from the table. Do not silently replace a pin with a
+floating branch.
+
+**S31 moving from v6.1-rc1 to v6.1.1: flash the bootloader too, once.** An S31 that still has the
+v6.1-rc1 bootloader at 0x2000 runs a v6.1.1 app with code from flash about 50x too slow (a 960-byte
+CRC took 47 ms instead of 0.2 ms): the I2S writer starves IDLE0, the task watchdog fires every 5 s,
+and Bluetooth never starts. Write all three images (`0x2000` bootloader, `0x8000` partition table,
+`0x10000` app; the partition table is unchanged, so NVS and bonds survive). After that, app-only
+flashes at 0x10000 are fine again.
 
 ## Build and retain artifacts
 
@@ -74,7 +81,7 @@ py -3 firmware/tools/arrival.py flash-command --target output --port COM_OUTPUT
 For S31, open a fresh PowerShell:
 
 ```powershell
-C:\Espressif\esp-idf-v6.1-rc1\export.ps1
+C:\Espressif\esp-idf-v6.1.1\export.ps1
 py -3 firmware/tools/arrival.py flash-command --target s31 --port COM_S31
 ```
 

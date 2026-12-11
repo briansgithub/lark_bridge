@@ -104,7 +104,7 @@ esp-output: ## Build ESP32 output firmware in the pinned IDF Docker image
 	python3 "$(ESP_DIR)/tools/build_firmware.py" output
 
 .PHONY: esp-s31
-esp-s31: ## Build ESP32-S31 gateway firmware in the pinned preview IDF Docker image
+esp-s31: ## Build ESP32-S31 gateway firmware in the pinned IDF Docker image
 	python3 "$(ESP_DIR)/tools/build_firmware.py" s31
 
 .PHONY: esp-build

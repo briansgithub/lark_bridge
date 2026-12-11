@@ -153,7 +153,7 @@ Pinned toolchains (stop if the commit does not match):
 | Target | ESP-IDF | Required commit |
 |---|---|---|
 | output (ESP32 / 32UE) | v6.0.2 | `7101770dc6db2667b3c477cc31365dd1acd6db4e` |
-| S31 | v6.1-rc1 (prerelease; do not float) | `44f0c59f7c81a72a5868a52d5f6dfbbf88829704` |
+| S31 | v6.1.1 (do not float) | `051e4c4eb20346e043cdd47bc388fde75ff8af63` |
 
 From the repo root:
 

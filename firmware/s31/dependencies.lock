@@ -160,7 +160,7 @@ dependencies:
   idf:
     source:
       type: idf
-    version: 6.1.0
+    version: 6.1.1
 direct_dependencies:
 - espressif/esp-sr
 - espressif/usb_host_uac

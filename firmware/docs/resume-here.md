@@ -40,7 +40,7 @@ py -3 firmware/tools/arrival.py bundle --target s31
 ```
 
 Use `python3` in place of `py -3` on Linux or macOS. The builds use pinned ESP-IDF containers
-(32UE v6.0.2 and S31 v6.1-rc1). Generated binaries, ZIPs, and manifests are local outputs. Use
+(32UE v6.0.2 and S31 v6.1.1). Generated binaries, ZIPs, and manifests are local outputs. Use
 [`flashing.md`](flashing.md) for the native Windows flashing environment and monitor.
 
 ## First bench session

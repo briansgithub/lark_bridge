@@ -1,4 +1,4 @@
-# ESP32-S31 is a preview target in the pinned ESP-IDF v6.1-rc1 toolchain.
+# ESP32-S31 gateway, pinned ESP-IDF v6.1.1 (S31 is a supported target there, not a preview).
 # The S31 module has 16 MB of flash. The custom table keeps NVS at 0x9000 (bonds survive).
 CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y
 CONFIG_PARTITION_TABLE_CUSTOM=y
