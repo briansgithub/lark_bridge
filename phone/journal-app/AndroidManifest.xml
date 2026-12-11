@@ -72,8 +72,9 @@
             </intent-filter>
         </activity>
 
-        <!-- "Quick Journal": a second launcher entry with no UI, for Quick Tap > Open app. It starts (or, if
-             one is recording, stops) a phone-mic journal session in JournalService and finishes. -->
+        <!-- "Quick Journal": a second launcher entry for Quick Tap > Open app and the Quick Settings
+             tile. Starts a phone-mic session and shows a live recording overlay with Stop & save
+             (or stops & saves if invoked again while already recording). -->
         <!-- Quick Settings tile "Quick Journal" (Edit tiles, drag it in): opens QuickJournalActivity. -->
         <service
             android:name=".QuickJournalTile"
@@ -93,6 +94,7 @@
             android:icon="@mipmap/ic_quick_journal"
             android:roundIcon="@mipmap/ic_quick_journal"
             android:theme="@style/Theme.LarkBridge.Quick"
+            android:launchMode="singleTop"
             android:exported="true"
             android:taskAffinity=""
             android:excludeFromRecents="true"

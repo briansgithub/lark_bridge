@@ -5,26 +5,70 @@ import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
 import android.service.quicksettings.Tile;
 import android.service.quicksettings.TileService;
 
 /**
  * Quick Settings tile "Quick Journal": a deterministic trigger for a phone-mic journal entry away
  * from the car (Quick Tap's back-tap is unreliable). A tap opens QuickJournalActivity, which starts
- * a session or, if one is recording, stops and saves it; the activity is used because only a
- * visible app may start a microphone foreground service. The tile shows "Recording" while a
- * phone session is on (JournalService calls refresh()).
+ * a session; tapping while recording stops and saves directly without needing an unlock. While the
+ * Quick Settings shade is open during a recording, the tile's subtitle ticks with elapsed time.
  */
 public final class QuickJournalTile extends TileService {
+    private final Handler main = new Handler(Looper.getMainLooper());
+    private boolean listening;
+    private final Runnable stateListener = () -> main.post(() -> {
+        if (!listening) return;
+        render();
+        scheduleTickIfNeeded();
+    });
+    private final Runnable tick = new Runnable() {
+        @Override public void run() {
+            if (!listening) return;
+            render();
+            JournalService s = JournalService.instance;
+            if (s != null && s.isPhoneRecording()) {
+                main.postDelayed(this, 1000L);
+            }
+        }
+    };
+
     @Override
     public void onStartListening() {
+        listening = true;
+        JournalService.addStateListener(stateListener);
+        render();
+        scheduleTickIfNeeded();
+    }
+
+    @Override
+    public void onStopListening() {
+        listening = false;
+        JournalService.removeStateListener(stateListener);
+        main.removeCallbacks(tick);
+    }
+
+    private void render() {
         Tile t = getQsTile();
         if (t == null) return;
         JournalService s = JournalService.instance;
-        boolean rec = s != null && s.isPhoneRecording();
-        t.setState(rec ? Tile.STATE_ACTIVE : Tile.STATE_INACTIVE);
-        if (Build.VERSION.SDK_INT >= 29) t.setSubtitle(rec ? "Recording - tap to save" : "Tap to record");
+        boolean phoneRec = s != null && s.isPhoneRecording();
+        boolean carRec = s != null && s.isCarSessionActive();
+        t.setState(phoneRec ? Tile.STATE_ACTIVE : Tile.STATE_INACTIVE);
+        if (Build.VERSION.SDK_INT >= 29) {
+            t.setSubtitle(RecordingKind.tileSubtitle(phoneRec, carRec, phoneRec ? s.recordingSeconds() : 0L));
+        }
         t.updateTile();
+    }
+
+    private void scheduleTickIfNeeded() {
+        main.removeCallbacks(tick);
+        JournalService s = JournalService.instance;
+        if (listening && s != null && s.isPhoneRecording()) {
+            main.postDelayed(tick, 1000L);
+        }
     }
 
     @Override
@@ -48,6 +92,7 @@ public final class QuickJournalTile extends TileService {
         }
     }
 
+    @SuppressWarnings("deprecation")
     private void launch() {
         Intent i = new Intent(this, QuickJournalActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
         if (Build.VERSION.SDK_INT >= 34) {
