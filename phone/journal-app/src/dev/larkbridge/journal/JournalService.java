@@ -421,10 +421,17 @@ public final class JournalService extends Service {
             /* The audio is kept only when the transcription failed (it is then the only copy of
              * the note), or with adb CONFIG --ez keep_audio true. */
             boolean keep = text == null || J.prefs(this).getBoolean("keep_audio", false);
-            if (text != null && !text.trim().isEmpty()) {
+            if (text != null && text.trim().isEmpty()) {
+                /* Transcribed, but no words: nothing worth keeping, so no Doc entry or plan. */
+                J.log("entry_dropped", "id", id, "why", "no words heard", "seconds", Math.round(seconds),
+                        "engine", engine, "rms", Math.round(rms), "plan", plan, "source", source);
+                if (!keep) J.log("audio_deleted", "file", wav.getName(), "ok", wav.delete());
+                lastResult = "nothing heard " + new SimpleDateFormat("HH:mm", Locale.US).format(new Date(start));
+                updateNote();
+                return;
+            }
+            if (text != null) {
                 body = text.trim();
-            } else if (text != null) {
-                body = "(no words heard, " + Math.round(seconds) + " s)";
             } else {
                 body = "(not transcribed: " + error + "; audio kept as " + wav.getName() + ")";
             }
