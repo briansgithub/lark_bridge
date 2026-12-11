@@ -33,6 +33,10 @@ public final class MainActivity extends Activity {
     private static final int REQ_TASKER_PICK = 101;
 
     private Ui.Palette p;
+    private LinearLayout recordingBanner;
+    private Ui.PulseDot bannerDot;
+    private TextView bannerTitle;
+    private TextView bannerTimer;
     private FrameLayout contentHost;
     private FrameLayout snackHost;
     private LinearLayout navBar;
@@ -42,15 +46,18 @@ public final class MainActivity extends Activity {
     private JournalView journalView;
     private CommandsView commandsView;
     private int activeTab = 0; // 0 = Journal, 1 = Commands
+    private boolean resumed;
     private CommandsView.TaskPickCallback pendingTaskPick;
 
     private final Handler handler = new Handler(Looper.getMainLooper());
+    private final Runnable stateListener = () -> runOnUiThread(() -> {
+        refreshRecordingUi();
+        scheduleTickIfNeeded();
+    });
     private final Runnable liveTick = new Runnable() {
         @Override public void run() {
-            if (activeTab == 0 && journalView != null) {
-                journalView.refresh();
-                if (journalView.isLiveTicking()) handler.postDelayed(this, 1000);
-            }
+            refreshRecordingUi();
+            if (shouldLiveTick()) handler.postDelayed(this, 1000);
         }
     };
 
@@ -68,6 +75,11 @@ public final class MainActivity extends Activity {
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         root.setBackgroundColor(p.surface);
+
+        // Persistent recording banner when viewing the Commands tab
+        recordingBanner = buildRecordingBanner();
+        root.addView(recordingBanner, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         // Main content + snackbar overlay above bottom nav bar
         FrameLayout middle = new FrameLayout(this);
@@ -126,7 +138,7 @@ public final class MainActivity extends Activity {
         root.setOnApplyWindowInsetsListener((v, insets) -> {
             int top = insets.getInsets(WindowInsets.Type.statusBars()).top;
             int bottom = insets.getInsets(WindowInsets.Type.navigationBars()).bottom;
-            contentHost.setPadding(0, top, 0, 0);
+            root.setPadding(0, top, 0, 0);
             navBar.setPadding(Ui.dp(this, 16), Ui.dp(this, 8), Ui.dp(this, 16), bottom + Ui.dp(this, 8));
             return insets;
         });
@@ -134,6 +146,58 @@ public final class MainActivity extends Activity {
         setContentView(root);
         selectTab(activeTab);
         askCorePermissions();
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        String tab = intent.getStringExtra(EXTRA_TAB);
+        if ("journal".equalsIgnoreCase(tab)) {
+            selectTab(0);
+        } else if ("commands".equalsIgnoreCase(tab)) {
+            selectTab(1);
+        }
+    }
+
+    private LinearLayout buildRecordingBanner() {
+        LinearLayout bar = new LinearLayout(this);
+        bar.setOrientation(LinearLayout.HORIZONTAL);
+        bar.setGravity(Gravity.CENTER_VERTICAL);
+        bar.setBackgroundColor(p.recContainer);
+        bar.setPadding(Ui.dp(this, 16), Ui.dp(this, 10), Ui.dp(this, 12), Ui.dp(this, 10));
+        bar.setClickable(true);
+        bar.setFocusable(true);
+        bar.setOnClickListener(v -> {
+            Ui.tick(v);
+            selectTab(0);
+        });
+
+        bannerDot = new Ui.PulseDot(this, 16, p.recAccent);
+        ((LinearLayout.LayoutParams) bannerDot.view.getLayoutParams()).rightMargin = Ui.dp(this, 10);
+        bar.addView(bannerDot.view);
+
+        LinearLayout textCol = new LinearLayout(this);
+        textCol.setOrientation(LinearLayout.VERTICAL);
+        bannerTitle = Ui.text(this, "Recording", 14f, p.recOnContainer, Ui.SANS_MEDIUM);
+        bannerTitle.setSingleLine(true);
+        bannerTimer = Ui.text(this, "00:00", 12.5f, Ui.withAlpha(p.recOnContainer, 215), Ui.MONO_BOLD);
+        bannerTimer.setFontFeatureSettings("tnum");
+        textCol.addView(bannerTitle);
+        textCol.addView(bannerTimer);
+        LinearLayout.LayoutParams tclp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        tclp.rightMargin = Ui.dp(this, 10);
+        bar.addView(textCol, tclp);
+
+        bar.addView(Ui.pillButton(this, "Stop & save", R.drawable.ic_stop, p.recAccent, p.recOnAccent,
+                0, Ui.withAlpha(p.recOnAccent, 60), 40, v -> {
+                    JournalService s = JournalService.instance;
+                    if (s != null) s.stopRecording("stop button");
+                    refreshRecordingUi();
+                }));
+
+        bar.setVisibility(View.GONE);
+        return bar;
     }
 
     private LinearLayout buildBottomNav() {
@@ -197,20 +261,50 @@ public final class MainActivity extends Activity {
         activeTab = tab;
         journalView.view().setVisibility(tab == 0 ? View.VISIBLE : View.GONE);
         commandsView.view().setVisibility(tab == 1 ? View.VISIBLE : View.GONE);
+        journalView.setHostVisible(resumed && tab == 0);
         updateNavItem(navJournal, tab == 0);
         updateNavItem(navCommands, tab == 1);
         if (tab == 0) {
             journalView.refresh();
-            scheduleTickIfNeeded();
         } else {
-            handler.removeCallbacks(liveTick);
             commandsView.refresh();
         }
+        refreshRecordingBanner();
+        scheduleTickIfNeeded();
+    }
+
+    private void refreshRecordingUi() {
+        if (activeTab == 0 && journalView != null) {
+            journalView.refresh();
+        }
+        refreshRecordingBanner();
+    }
+
+    private void refreshRecordingBanner() {
+        if (recordingBanner == null) return;
+        JournalService s = JournalService.instance;
+        RecordingKind kind = s != null ? s.recordingKind() : RecordingKind.NONE;
+        boolean show = activeTab != 0 && kind.isRecording();
+        recordingBanner.setVisibility(show ? View.VISIBLE : View.GONE);
+        if (show) {
+            bannerTitle.setText(kind.bannerTitle);
+            bannerTimer.setText(RecordingKind.formatElapsed(s.recordingSeconds()));
+            if (resumed) bannerDot.start();
+            else bannerDot.stop();
+        } else {
+            bannerDot.stop();
+        }
+    }
+
+    private boolean shouldLiveTick() {
+        JournalService s = JournalService.instance;
+        if (s != null && s.isRecording()) return true;
+        return activeTab == 0 && journalView != null && journalView.isLiveTicking();
     }
 
     private void scheduleTickIfNeeded() {
         handler.removeCallbacks(liveTick);
-        if (activeTab == 0 && journalView != null && journalView.isLiveTicking()) {
+        if (resumed && shouldLiveTick()) {
             handler.postDelayed(liveTick, 1000);
         }
     }
@@ -218,25 +312,26 @@ public final class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
-        JournalService.onStateChanged = () -> runOnUiThread(() -> {
-            if (activeTab == 0 && journalView != null) {
-                journalView.refresh();
-                scheduleTickIfNeeded();
-            }
-        });
+        resumed = true;
+        if (journalView != null) journalView.setHostVisible(activeTab == 0);
+        JournalService.addStateListener(stateListener);
         startServiceIfAllowed();
         if (activeTab == 0) {
             journalView.refresh();
-            scheduleTickIfNeeded();
         } else {
             commandsView.refresh();
         }
+        refreshRecordingBanner();
+        scheduleTickIfNeeded();
     }
 
     @Override
     protected void onPause() {
-        JournalService.onStateChanged = null;
+        resumed = false;
+        JournalService.removeStateListener(stateListener);
         handler.removeCallbacks(liveTick);
+        if (journalView != null) journalView.setHostVisible(false);
+        if (bannerDot != null) bannerDot.stop();
         super.onPause();
     }
 

@@ -1,5 +1,8 @@
 package dev.larkbridge.journal;
 
+import android.animation.AnimatorSet;
+import android.animation.ObjectAnimator;
+import android.animation.ValueAnimator;
 import android.app.Activity;
 import android.app.Dialog;
 import android.content.Context;
@@ -65,6 +68,10 @@ final class Ui {
         final int onError;
         final int errorContainer;
         final int onErrorContainer;
+        final int recAccent;
+        final int recOnAccent;
+        final int recContainer;
+        final int recOnContainer;
         final int statusOk;
         final int statusOkContainer;
         final int statusWarn;
@@ -104,6 +111,10 @@ final class Ui {
             onError = ctx.getColor(R.color.md_on_error);
             errorContainer = ctx.getColor(R.color.md_error_container);
             onErrorContainer = ctx.getColor(R.color.md_on_error_container);
+            recAccent = ctx.getColor(R.color.rec_accent);
+            recOnAccent = ctx.getColor(R.color.rec_on_accent);
+            recContainer = ctx.getColor(R.color.rec_container);
+            recOnContainer = ctx.getColor(R.color.rec_on_container);
             statusOk = ctx.getColor(R.color.status_ok);
             statusOkContainer = ctx.getColor(R.color.status_ok_container);
             statusWarn = ctx.getColor(R.color.status_warn);
@@ -653,5 +664,170 @@ final class Ui {
         snackDismiss = () -> bar.animate().alpha(0f).translationY(dpf(ctx, 12)).setDuration(160)
                 .withEndAction(() -> host.removeView(bar)).start();
         SNACK_HANDLER.postDelayed(snackDismiss, action != null ? 5500 : 3400);
+    }
+
+    // ---------------------------------------------------------------- Live recording indicator & panel
+
+    /** Pulsing red recording dot with a soft breathing halo. Auto-stops when detached. */
+    static final class PulseDot {
+        final FrameLayout view;
+        private final View halo;
+        private AnimatorSet anim;
+        private boolean running;
+
+        PulseDot(Context ctx, int sizeDp, int color) {
+            int outer = dp(ctx, sizeDp);
+            int inner = Math.max(dp(ctx, 8), Math.round(outer * 0.52f));
+            view = new FrameLayout(ctx);
+            view.setLayoutParams(new LinearLayout.LayoutParams(outer, outer));
+
+            halo = new View(ctx);
+            halo.setBackground(roundBg(ctx, withAlpha(color, 110), sizeDp));
+            view.addView(halo, new FrameLayout.LayoutParams(outer, outer, Gravity.CENTER));
+
+            View core = new View(ctx);
+            core.setBackground(roundBg(ctx, color, sizeDp));
+            view.addView(core, new FrameLayout.LayoutParams(inner, inner, Gravity.CENTER));
+
+            view.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
+                @Override public void onViewAttachedToWindow(View v) {}
+                @Override public void onViewDetachedFromWindow(View v) { stop(); }
+            });
+        }
+
+        void start() {
+            if (running) return;
+            running = true;
+            ObjectAnimator sx = ObjectAnimator.ofFloat(halo, View.SCALE_X, 0.65f, 1.15f);
+            ObjectAnimator sy = ObjectAnimator.ofFloat(halo, View.SCALE_Y, 0.65f, 1.15f);
+            ObjectAnimator a = ObjectAnimator.ofFloat(halo, View.ALPHA, 0.95f, 0.15f);
+            for (ObjectAnimator oa : new ObjectAnimator[] {sx, sy, a}) {
+                oa.setRepeatCount(ValueAnimator.INFINITE);
+                oa.setRepeatMode(ValueAnimator.REVERSE);
+                oa.setDuration(750);
+            }
+            anim = new AnimatorSet();
+            anim.playTogether(sx, sy, a);
+            anim.start();
+        }
+
+        void stop() {
+            running = false;
+            if (anim != null) {
+                anim.cancel();
+                anim = null;
+            }
+            halo.setScaleX(1f);
+            halo.setScaleY(1f);
+            halo.setAlpha(0.45f);
+        }
+    }
+
+    /** Large, unmistakable recording panel shared by JournalView and QuickJournalActivity. */
+    static final class RecordingPanel {
+        final LinearLayout root;
+        private final PulseDot dot;
+        private final TextView tagBadge;
+        private final TextView kindTitle;
+        private final TextView timerView;
+        private final TextView subtitleView;
+        private final TextView stopText;
+
+        RecordingPanel(Context ctx, Palette p, View trailingHeaderView, View.OnClickListener onStop) {
+            root = new LinearLayout(ctx);
+            root.setOrientation(LinearLayout.VERTICAL);
+
+            LinearLayout header = new LinearLayout(ctx);
+            header.setOrientation(LinearLayout.HORIZONTAL);
+            header.setGravity(Gravity.CENTER_VERTICAL);
+
+            dot = new PulseDot(ctx, 20, p.recAccent);
+            ((LinearLayout.LayoutParams) dot.view.getLayoutParams()).rightMargin = dp(ctx, 8);
+            header.addView(dot.view);
+
+            TextView recPill = pillBadge(ctx, "RECORDING", p.recOnAccent, p.recAccent);
+            recPill.setLetterSpacing(0.08f);
+            header.addView(recPill);
+
+            tagBadge = pillBadge(ctx, "Neon Relay", p.recOnContainer, withAlpha(p.recAccent, 38));
+            LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            tlp.leftMargin = dp(ctx, 8);
+            tagBadge.setVisibility(View.GONE);
+            header.addView(tagBadge, tlp);
+
+            header.addView(new View(ctx), new LinearLayout.LayoutParams(0, 1, 1f));
+            if (trailingHeaderView != null) header.addView(trailingHeaderView);
+            root.addView(header);
+
+            kindTitle = text(ctx, "Journal", 22f, p.recOnContainer, SANS_MEDIUM);
+            kindTitle.setPadding(0, dp(ctx, 12), 0, 0);
+            root.addView(kindTitle);
+
+            timerView = text(ctx, "00:00", 44f, p.recOnContainer, MONO_BOLD);
+            timerView.setFontFeatureSettings("tnum");
+            timerView.setPadding(0, dp(ctx, 4), 0, 0);
+            root.addView(timerView);
+
+            subtitleView = text(ctx, "", 13.5f, withAlpha(p.recOnContainer, 215), SANS);
+            subtitleView.setPadding(0, dp(ctx, 2), 0, dp(ctx, 18));
+            root.addView(subtitleView);
+
+            LinearLayout stopBtn = new LinearLayout(ctx);
+            stopBtn.setOrientation(LinearLayout.HORIZONTAL);
+            stopBtn.setGravity(Gravity.CENTER);
+            stopBtn.setMinimumHeight(dp(ctx, 58));
+            stopBtn.setPadding(dp(ctx, 20), dp(ctx, 14), dp(ctx, 20), dp(ctx, 14));
+            stopBtn.setBackground(ripple(ctx, p.recAccent, withAlpha(p.recOnAccent, 65), 29f));
+            stopBtn.setClickable(true);
+            stopBtn.setFocusable(true);
+            stopBtn.setElevation(dpf(ctx, 2));
+
+            ImageView stopIcon = icon(ctx, R.drawable.ic_stop, 22, p.recOnAccent);
+            ((LinearLayout.LayoutParams) stopIcon.getLayoutParams()).rightMargin = dp(ctx, 10);
+            stopBtn.addView(stopIcon);
+
+            stopText = text(ctx, "Stop & save", 16.5f, p.recOnAccent, SANS_MEDIUM);
+            stopText.setSingleLine(true);
+            stopBtn.addView(stopText);
+
+            if (onStop != null) {
+                stopBtn.setOnClickListener(v -> {
+                    clickHaptic(v);
+                    onStop.onClick(v);
+                });
+            }
+            root.addView(stopBtn, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        }
+
+        void update(RecordingKind kind, long elapsedSeconds, String subtitle, String stopLabel) {
+            kindTitle.setText(kind.label);
+            tagBadge.setVisibility(kind == RecordingKind.PLAN ? View.VISIBLE : View.GONE);
+            timerView.setText(RecordingKind.formatElapsed(elapsedSeconds));
+            subtitleView.setText(subtitle);
+            stopText.setText(stopLabel);
+        }
+
+        void setPulsing(boolean pulsing) {
+            if (pulsing) dot.start();
+            else dot.stop();
+        }
+    }
+
+    static String recordingSubtitle(JournalService s, RecordingKind kind) {
+        if (kind == RecordingKind.QUICK_JOURNAL) {
+            if (s == null || !s.isPhoneRecorderActive()) return "Starting phone mic…";
+            if (s.isPhoneSpeechDetected()) return "Phone mic · Hearing speech · Auto-stops on silence";
+            return "Phone mic · Speak now · Auto-stops on silence";
+        }
+        if (kind == RecordingKind.PLAN) {
+            return (s != null && s.isRecorderRouted())
+                    ? "Car Bluetooth mic active · Sends to Neon Relay"
+                    : "Connecting car Bluetooth mic…";
+        }
+        return (s != null && s.isRecorderRouted())
+                ? "Car Bluetooth mic active"
+                : "Connecting car Bluetooth mic…";
     }
 }

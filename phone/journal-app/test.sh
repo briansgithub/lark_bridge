@@ -11,5 +11,8 @@ OUT="$HERE/build/test-classes"
 rm -rf -- "$OUT"; mkdir -p "$OUT"
 "$JDK/bin/javac$X" -encoding UTF-8 -d "$(p "$OUT")" \
     "$(p "$HERE/src/dev/larkbridge/journal/PlanTag.java")" \
-    "$(p "$HERE/test/dev/larkbridge/journal/PlanTagTest.java")"
+    "$(p "$HERE/src/dev/larkbridge/journal/RecordingKind.java")" \
+    "$(p "$HERE/test/dev/larkbridge/journal/PlanTagTest.java")" \
+    "$(p "$HERE/test/dev/larkbridge/journal/RecordingKindTest.java")"
 "$JDK/bin/java$X" -cp "$(p "$OUT")" dev.larkbridge.journal.PlanTagTest
+"$JDK/bin/java$X" -cp "$(p "$OUT")" dev.larkbridge.journal.RecordingKindTest

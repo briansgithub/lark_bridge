@@ -30,6 +30,12 @@
     <color name="md_error_container">#F9DEDC</color>
     <color name="md_on_error_container">#410E0B</color>
 
+    <!-- Active recording accent (vivid high-contrast red) -->
+    <color name="rec_accent">#D93025</color>
+    <color name="rec_on_accent">#FFFFFF</color>
+    <color name="rec_container">#FCE8E6</color>
+    <color name="rec_on_container">#410E0B</color>
+
     <!-- Semantic status & category accents (Light) -->
     <color name="status_ok">#146C2E</color>
     <color name="status_ok_container">#D7F4DF</color>

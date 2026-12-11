@@ -28,6 +28,7 @@ import java.io.File;
 import java.text.SimpleDateFormat;
 import java.util.Date;
 import java.util.Locale;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -43,23 +44,36 @@ public final class JournalService extends Service {
     static final String EXTRA_ARGS = "android.bluetooth.headset.extra.VENDOR_SPECIFIC_HEADSET_EVENT_ARGS";
     private static final Pattern ACTION_TEXT = Pattern.compile("LB-ACTION-(\\d{4})");
     private static final String CHANNEL = "journal";
+    private static final String CHANNEL_RECORDING = "journal-recording";
     private static final String CHANNEL_NOTES = "journal-notes";
     private static final int NOTE_ID = 1;
     private static final long RETRY_MS = 15L * 60L * 1000L;
-    /** Intent actions for the phone-mic session (in-app only: this service is not exported). */
+    /** Intent actions for stopping/toggling sessions (in-app only: this service is not exported). */
     static final String ACTION_PHONE_TOGGLE = "dev.larkbridge.journal.PHONE_TOGGLE";
     static final String ACTION_PHONE_STOP = "dev.larkbridge.journal.PHONE_STOP";
+    static final String ACTION_CAR_STOP = "dev.larkbridge.journal.CAR_STOP";
     private static final long PHONE_MAX_MS = 10L * 60L * 1000L;
     private static final long PHONE_SILENCE_MS = 4500L;
     private static final long PHONE_NO_SPEECH_MS = 15000L;
     private static final long PHONE_START_DELAY_MS = 350L; /* the start cue must not be recorded */
+    /** A stop this soon after a start is a double tap, not "save": ignored (the session goes on). */
+    static final long PHONE_MIN_STOP_MS = 2000L;
+    /** Phone clips shorter than this are deleted, never transcribed (an accidental start and stop). */
+    static final double PHONE_MIN_CLIP_S = 2.0;
 
     static volatile JournalService instance;
-    static volatile Runnable onStateChanged;
+    private static final CopyOnWriteArrayList<Runnable> stateListeners = new CopyOnWriteArrayList<>();
+
+    static void addStateListener(Runnable r) {
+        if (r != null) stateListeners.addIfAbsent(r);
+    }
+
+    static void removeStateListener(Runnable r) {
+        if (r != null) stateListeners.remove(r);
+    }
 
     private static void notifyUi() {
-        Runnable r = onStateChanged;
-        if (r != null) r.run();
+        for (Runnable r : stateListeners) r.run();
     }
 
     private Handler main;
@@ -159,6 +173,8 @@ public final class JournalService extends Service {
             else startPhoneSession();
         } else if (intent != null && ACTION_PHONE_STOP.equals(intent.getAction())) {
             stopPhoneSession("stop button");
+        } else if (intent != null && ACTION_CAR_STOP.equals(intent.getAction())) {
+            onAction(J.ACTION_JOURNAL_END, "notification");
         }
         return START_STICKY;
     }
@@ -188,7 +204,7 @@ public final class JournalService extends Service {
             if (action == J.ACTION_JOURNAL || action == J.ACTION_PLAN) {
                 startSession(action == J.ACTION_PLAN);
             } else if (action == J.ACTION_JOURNAL_END) {
-                endSession("the car hung up");
+                endSession("bridge".equals(from) ? "the car hung up" : "stopped on the phone (" + from + ")");
             } else if (action >= 0) {
                 Intent relay = new Intent(J.RELAY_ACTION);
                 relay.putExtra("action", action);
@@ -229,6 +245,7 @@ public final class JournalService extends Service {
         wake.acquire(J.MAX_SESSION_MS + 60000L);
         main.postDelayed(maxLength, J.MAX_SESSION_MS);
         J.log("session_start", "id", sessionId, "plan", plan);
+        QuickJournalTile.refresh(this);
         updateNote();
         try {
             if (!JournalConnectionService.place(this)) {
@@ -283,10 +300,15 @@ public final class JournalService extends Service {
         phoneRecorder = new PhoneRecorder(this, phoneWav, PHONE_SILENCE_MS, PHONE_NO_SPEECH_MS, PHONE_MAX_MS,
                 (r, why, error) -> main.post(() -> onPhoneEnded(r, why, error)));
         phoneRecorder.start();
+        notifyUi();
     }
 
     private void stopPhoneSession(String why) {
         if (phoneId == null) return;
+        if (isUserStop(why) && phoneStopTooSoon()) {
+            J.log("phone_stop_ignored", "id", phoneId, "why", why, "ms", System.currentTimeMillis() - phoneStart);
+            return;
+        }
         J.log("phone_session_stop", "id", phoneId, "why", why);
         if (phoneRecorder != null) {
             phoneRecorder.finish(why); /* -> onPhoneEnded */
@@ -300,6 +322,11 @@ public final class JournalService extends Service {
         updateNote();
     }
 
+    /** Stops that come from a person's tap (not the car, silence or the time limit). */
+    static boolean isUserStop(String why) {
+        return "stop button".equals(why) || "second quick tap".equals(why) || "notification".equals(why);
+    }
+
     private void onPhoneEnded(PhoneRecorder r, String why, String error) {
         if (r != phoneRecorder) return;
         final String id = phoneId;
@@ -311,7 +338,7 @@ public final class JournalService extends Service {
         Cues.stop(this);
         double seconds = r.seconds();
         if (error != null) note("Journal recording problem", error);
-        if (seconds < 0.5 || r.rms() <= 0 || PhoneRecorder.NO_SPEECH.equals(why)) {
+        if (seconds < PHONE_MIN_CLIP_S || r.rms() <= 0 || PhoneRecorder.NO_SPEECH.equals(why)) {
             J.log("phone_session_discarded", "id", id, "why", why, "seconds", seconds, "error", error);
             //noinspection ResultOfMethodCallIgnored
             r.file.delete();
@@ -337,6 +364,7 @@ public final class JournalService extends Service {
         recorder = new WavRecorder(this, sessionWav, (r, error) -> main.post(() -> onRecorderEnded(r, error)));
         recorder.start();
         J.log("call_up", "id", sessionId);
+        notifyUi();
     }
 
     /** The call ended without us (Telecom, a Bluetooth hang-up, or it never started). */
@@ -385,6 +413,7 @@ public final class JournalService extends Service {
             r.finish(); /* onRecorderEnded -> finishRecording */
         }
         if (wake.isHeld()) wake.release();
+        QuickJournalTile.refresh(this);
         updateNote();
     }
 
@@ -512,19 +541,49 @@ public final class JournalService extends Service {
 
     void flush() { uploader.flush(); }
 
-    boolean isRecording() { return sessionId != null; }
+    /** Ends and saves whichever recording is active (car session or phone-mic Quick Journal). */
+    void stopRecording(String from) {
+        main.post(() -> {
+            if (sessionId != null) {
+                onAction(J.ACTION_JOURNAL_END, from);
+            } else if (phoneId != null) {
+                stopPhoneSession(from);
+            }
+        });
+    }
+
+    RecordingKind recordingKind() {
+        return RecordingKind.fromState(sessionId != null, sessionPlan, phoneId != null);
+    }
+
+    boolean isRecording() { return sessionId != null || phoneId != null; }
 
     boolean isPhoneRecording() { return phoneId != null; }
 
+    /** True in the first PHONE_MIN_STOP_MS of a phone session, when a tap on stop is ignored. */
+    boolean phoneStopTooSoon() {
+        return phoneId != null && System.currentTimeMillis() - phoneStart < PHONE_MIN_STOP_MS;
+    }
+
     boolean isCarSessionActive() { return sessionId != null; }
 
+    long recordingStartMs() {
+        if (sessionId != null) return sessionStart;
+        if (phoneId != null) return phoneStart;
+        return 0L;
+    }
+
     long recordingSeconds() {
-        if (sessionId == null) return 0;
-        if (recorder != null && recorder.frames() > 0) return Math.round(recorder.seconds());
-        return Math.max(0, (System.currentTimeMillis() - sessionStart) / 1000L);
+        long start = recordingStartMs();
+        if (start <= 0L) return 0L;
+        return Math.max(0L, (System.currentTimeMillis() - start) / 1000L);
     }
 
     boolean isRecorderRouted() { return recorder != null && recorder.routed(); }
+
+    boolean isPhoneRecorderActive() { return phoneRecorder != null; }
+
+    boolean isPhoneSpeechDetected() { return phoneRecorder != null && phoneRecorder.spoke(); }
 
     int transcribingCount() { return transcribing; }
 
@@ -545,31 +604,61 @@ public final class JournalService extends Service {
         NotificationManager nm = getSystemService(NotificationManager.class);
         nm.createNotificationChannel(new NotificationChannel(CHANNEL, "Journal service",
                 NotificationManager.IMPORTANCE_LOW));
+        NotificationChannel rec = new NotificationChannel(CHANNEL_RECORDING, "Active recording",
+                NotificationManager.IMPORTANCE_DEFAULT);
+        rec.setDescription("Shown while recording a journal or plan, with a Stop & save control");
+        rec.setSound(null, null);
+        rec.enableVibration(false);
+        rec.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
+        nm.createNotificationChannel(rec);
         nm.createNotificationChannel(new NotificationChannel(CHANNEL_NOTES, "Journal problems",
                 NotificationManager.IMPORTANCE_DEFAULT));
     }
 
     private Notification ongoing() {
-        PendingIntent open = PendingIntent.getActivity(this, 0, new Intent(this, MainActivity.class),
-                PendingIntent.FLAG_IMMUTABLE);
-        String text = sessionId != null ? (sessionPlan ? "Recording a plan" : "Recording a journal entry")
-                : "Waiting for the car's Journal tag";
-        if (sessionId == null && transcribing > 0) text = "Transcribing";
-        if (sessionId == null && phoneId != null) text = "Recording a journal entry (phone mic)";
-        Notification.Builder b = new Notification.Builder(this, CHANNEL)
+        RecordingKind kind = recordingKind();
+        boolean active = kind.isRecording();
+        Intent openIntent = new Intent(this, MainActivity.class)
+                .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+        if (active) openIntent.putExtra(MainActivity.EXTRA_TAB, "journal");
+        PendingIntent open = PendingIntent.getActivity(this, 0, openIntent,
+                PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+        if (active) {
+            Notification.Builder b = new Notification.Builder(this, CHANNEL_RECORDING)
+                    .setSmallIcon(R.drawable.ic_mic)
+                    .setContentTitle(kind.notificationTitle)
+                    .setContentText(kind.notificationText)
+                    .setContentIntent(open)
+                    .setOngoing(true)
+                    .setOnlyAlertOnce(true)
+                    .setVisibility(Notification.VISIBILITY_PUBLIC)
+                    .setCategory(Notification.CATEGORY_SERVICE)
+                    .setWhen(recordingStartMs())
+                    .setShowWhen(true)
+                    .setUsesChronometer(true)
+                    .setColor(getColor(R.color.rec_accent))
+                    .setColorized(true)
+                    .setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE);
+            String stopAction = kind == RecordingKind.QUICK_JOURNAL ? ACTION_PHONE_STOP : ACTION_CAR_STOP;
+            int reqCode = kind == RecordingKind.QUICK_JOURNAL ? 1 : 2;
+            PendingIntent stop = PendingIntent.getService(this, reqCode,
+                    new Intent(this, JournalService.class).setAction(stopAction),
+                    PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+            b.addAction(new Notification.Action.Builder(
+                    Icon.createWithResource(this, R.drawable.ic_stop), "Stop & save", stop)
+                    .setAuthenticationRequired(false)
+                    .build());
+            return b.build();
+        }
+        String text = transcribing > 0 ? "Transcribing" : "Waiting for the car's Journal tag";
+        return new Notification.Builder(this, CHANNEL)
                 .setSmallIcon(R.drawable.ic_stat_journal)
                 .setContentTitle("LarkBridge Journal")
                 .setContentText(text + " · " + lastResult)
                 .setContentIntent(open)
-                .setOngoing(true);
-        if (phoneId != null) {
-            PendingIntent stop = PendingIntent.getService(this, 1,
-                    new Intent(this, JournalService.class).setAction(ACTION_PHONE_STOP), PendingIntent.FLAG_IMMUTABLE);
-            b.addAction(new Notification.Action.Builder(Icon.createWithResource(this, R.drawable.ic_stop),
-                    "Stop", stop).build());
-            b.setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE);
-        }
-        return b.build();
+                .setOngoing(true)
+                .setShowWhen(false)
+                .build();
     }
 
     private String startInForeground() {
