@@ -74,6 +74,19 @@
 
         <!-- "Quick Journal": a second launcher entry with no UI, for Quick Tap > Open app. It starts (or, if
              one is recording, stops) a phone-mic journal session in JournalService and finishes. -->
+        <!-- Quick Settings tile "Quick Journal" (Edit tiles, drag it in): opens QuickJournalActivity. -->
+        <service
+            android:name=".QuickJournalTile"
+            android:label="Quick Journal"
+            android:icon="@drawable/ic_mic"
+            android:exported="true"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+            <meta-data android:name="android.service.quicksettings.TOGGLEABLE_TILE" android:value="true" />
+        </service>
+
         <activity
             android:name=".QuickJournalActivity"
             android:label="Quick Journal"

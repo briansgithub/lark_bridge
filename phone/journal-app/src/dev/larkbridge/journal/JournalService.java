@@ -253,6 +253,7 @@ public final class JournalService extends Service {
         }
         phoneStart = System.currentTimeMillis();
         phoneId = new SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(new Date(phoneStart));
+        QuickJournalTile.refresh(this);
         File dir = new File(getExternalFilesDir(null), "journal");
         //noinspection ResultOfMethodCallIgnored
         dir.mkdirs();
@@ -262,6 +263,7 @@ public final class JournalService extends Service {
         String fgs = startInForeground();
         if (!fgs.startsWith("microphone")) {
             phoneId = null;
+            QuickJournalTile.refresh(this);
             note("Journal not recorded", "Android refused microphone access. Open LarkBridge Journal and try again.");
             J.log("phone_session_refused", "why", "fgs " + fgs);
             updateNote();
@@ -290,6 +292,7 @@ public final class JournalService extends Service {
         }
         main.removeCallbacks(phoneBegin); /* stopped before the recorder started */
         phoneId = null;
+        QuickJournalTile.refresh(this);
         if (phoneWake.isHeld()) phoneWake.release();
         Cues.stop(this);
         updateNote();
@@ -301,6 +304,7 @@ public final class JournalService extends Service {
         final long start = phoneStart;
         phoneRecorder = null;
         phoneId = null;
+        QuickJournalTile.refresh(this);
         if (phoneWake.isHeld()) phoneWake.release();
         Cues.stop(this);
         double seconds = r.seconds();
