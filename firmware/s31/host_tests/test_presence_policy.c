@@ -71,6 +71,20 @@ static int action_tests(void)
     CHECK(p.wanted == S31_PRESENCE_A2DP_HFP);
     step(&p, false, false, false, 1000U);
     CHECK(p.wanted == S31_PRESENCE_NONE);
+    /* A voice journal: the phone's self-managed call holds HFP and SCO with the Lark off
+     * and no forwarding. The mic-loss rule must not move it to the phone (12-11 bench). */
+    s31_presence_init(&p, g_now);
+    step(&p, true, false, false, 3000U);
+    for (uint32_t t = 0U; t < 60000U; t += 250U) {
+        g_now += 250U;
+        s31_presence_input_t in = {true, false, true, g_now, false, true};
+        g_events |= s31_presence_update(&p, &in);
+        CHECK(p.wanted == S31_PRESENCE_A2DP_HFP);
+        CHECK(!p.grace_active);
+    }
+    step(&p, true, false, false, 1000U);
+    CHECK(p.wanted == S31_PRESENCE_A2DP);
+    CHECK(!p.idle_dropped && !p.slow_return);
     /* A live mic keeps HFP after the action ends. */
     s31_presence_init(&p, g_now);
     step(&p, true, true, false, 3000U);

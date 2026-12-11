@@ -153,12 +153,14 @@ static inline uint32_t s31_presence_update(s31_presence_t *p, const s31_presence
         /* HFP never comes or goes mid-call, except the mic-loss rule; music
          * (A2DP alone) may follow the car. */
         if (p->wanted != S31_PRESENCE_A2DP_HFP) {
-            p->wanted = base == S31_PRESENCE_A2DP_HFP ? S31_PRESENCE_A2DP : base;
+            /* (A phone action is the car asking for HFP: it may bring HFP up mid-call.) */
+            p->wanted = base == S31_PRESENCE_A2DP_HFP && !in->phone_action ? S31_PRESENCE_A2DP : base;
         } else {
             uint32_t lost = p->mic_raw ? 0U : s31_presence_elapsed(p->mic_raw_since_ms, in->now_ms);
-            if (in->car_calls) {
+            if (in->car_calls || in->phone_action) {
                 /* The car runs the call (its own mic when the Lark is off): a lost mic
-                 * never moves the call to the phone. */
+                 * never moves the call to the phone. A voice journal (phone_action) is
+                 * the same: the phone's self-managed call records the car's mic. */
                 if (p->grace_active) {
                     p->grace_active = false;
                     events |= S31_PRESENCE_EV_GRACE_CANCEL;
