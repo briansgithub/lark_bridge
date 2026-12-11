@@ -202,6 +202,7 @@ final class TaskCatalog {
     static Visual visualFor(CommandMap.Cmd cmd) {
         if (cmd == null) return new Visual(R.drawable.ic_dialpad, Tone.NEUTRAL);
         if (cmd.n == J.ACTION_JOURNAL) return new Visual(R.drawable.ic_mic, Tone.CORAL);
+        if (cmd.n == J.ACTION_PLAN) return new Visual(R.drawable.ic_list, Tone.CORAL);
         if (cmd.n == J.ACTION_JOURNAL_END) return new Visual(R.drawable.ic_lock, Tone.NEUTRAL);
         return visualForTask(cmd.task);
     }

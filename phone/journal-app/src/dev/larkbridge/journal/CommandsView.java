@@ -522,7 +522,8 @@ final class CommandsView {
         subRow.addView(aIcon);
 
         String subText = fixed
-                ? (cmd.n == J.ACTION_JOURNAL ? "Voice journal" : "Reserved")
+                ? (cmd.n == J.ACTION_JOURNAL ? "Voice journal"
+                        : cmd.n == J.ACTION_PLAN ? "Plan to Neon Relay" : "Reserved")
                 : (cmd.task.isEmpty() ? "No task" : cmd.task);
         TextView subTv = Ui.text(act, subText, 13f, p.onSurfaceVariant, Ui.SANS);
         subTv.setSingleLine(true);
@@ -666,8 +667,9 @@ final class CommandsView {
                     fill = p.primary;
                     fg = p.onPrimary;
                 } else if (fixed) {
-                    fill = n == J.ACTION_JOURNAL ? p.catCoralContainer : p.surfaceHighest;
-                    fg = n == J.ACTION_JOURNAL ? p.catCoral : p.onSurfaceVariant;
+                    boolean rec = n == J.ACTION_JOURNAL || n == J.ACTION_PLAN;
+                    fill = rec ? p.catCoralContainer : p.surfaceHighest;
+                    fg = rec ? p.catCoral : p.onSurfaceVariant;
                 } else if (c != null) {
                     TaskCatalog.Visual vis = TaskCatalog.visualFor(c);
                     fill = c.task.isEmpty() ? p.surfaceHigh : p.toneBg(vis.tone);
@@ -1121,8 +1123,9 @@ final class CommandsView {
         saveBtn.setOnClickListener(v -> {
             int n = slot[0];
             if (n < CommandMap.FIRST || n > CommandMap.LAST || CommandMap.isFixed(n)) {
-                host.showSnackbar("Choose 00–99 (not " + CommandMap.two(J.ACTION_JOURNAL)
-                        + " or " + CommandMap.two(J.ACTION_JOURNAL_END) + ")", null, null);
+                host.showSnackbar("Choose 00–99 (not " + CommandMap.two(J.ACTION_JOURNAL) + ", "
+                        + CommandMap.two(J.ACTION_JOURNAL_END) + " or " + CommandMap.two(J.ACTION_PLAN) + ")",
+                        null, null);
                 return;
             }
             CommandMap.Cmd other = CommandMap.get(act, n);

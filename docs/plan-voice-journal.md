@@ -5,6 +5,11 @@
 > only, with no `+IPHONEACCEV` battery level. 555-0102..0199 (including the old 0104/0105) are
 > ordinary actions configured in the phone app. Older numbers below are kept for history; read
 > 0104 as 0100 and 0105 as 0101.
+>
+> **Plan tag (12-11):** **555-0102** (action 02, "Plan") is a second recording tag. The 32UE and
+> S31 run it exactly like the journal (fake call, `AT+XAPL=LB-ACTION-0002` with no battery level,
+> the car's hang-up is action 01), and the app sends the transcript to Neon Relay instead of the
+> Doc (a spoken leading "plan" is dropped). 555-0103..0199 are ordinary actions.
 
 ## Summary
 

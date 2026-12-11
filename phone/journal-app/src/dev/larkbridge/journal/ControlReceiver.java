@@ -9,8 +9,9 @@ import java.io.File;
 /**
  * adb test hooks (DUMP-protected): SIM --ei action N (as if the bridge sent it), STATUS, FLUSH,
  * CONFIG --es url U --es token T, TRANSCRIBE --es file NAME [--ei variant N] (a WAV in the app's journal folder),
- * ROUTE --es text T [--es id ID] [--ez doc_dry_run true] (route a transcript as if just transcribed:
- * "Plan ..." to Neon Relay, else the Doc; doc_dry_run logs the Doc decision without uploading).
+ * ROUTE --es text T [--es id ID] [--ez plan_tag true] [--ez doc_dry_run true] (route a transcript as
+ * if just transcribed: "Plan ..." or plan_tag (as from the car's Plan tag, 555-0102) to Neon Relay,
+ * else the Doc; doc_dry_run logs the Doc decision without uploading).
  * Output: logcat -s LBJournal.
  */
 public final class ControlReceiver extends BroadcastReceiver {
@@ -46,6 +47,7 @@ public final class ControlReceiver extends BroadcastReceiver {
             entry.put("seconds", 0);
             entry.put("engine", "adb");
             entry.put("ended", "adb ROUTE");
+            if (intent.getBooleanExtra("plan_tag", false)) entry.put("tag", "plan");
         } catch (org.json.JSONException e) {
             return;
         }

@@ -99,11 +99,20 @@ int bridge_call_action_number(const char *number);
 /* Voice journal (docs/plan-voice-journal.md): the car's tag for 555-0100 starts a session. The
  * output shows the car a call (OK, call active, car SCO open) and sends ACTION "0" to the S31;
  * the car's hang-up ends it with ACTION "1". 555-0101 itself is reserved (answered ERROR).
- * Actions 02-99 are ordinary phone actions.
+ * The Plan tag, 555-0102 (BRIDGE_ACTION_PLAN), is the same recording session with ACTION "2" as
+ * its start (the app sends that entry to Neon Relay); its end is ACTION "1" too.
+ * Actions 03-99 are ordinary phone actions.
  * The S31 answers ACTION "0" with CALL_RESULT (same id): OK once the phone has the start,
  * anything else = the session failed (also later, e.g. the phone's audio link dropped). */
 #define BRIDGE_ACTION_JOURNAL 0
 #define BRIDGE_ACTION_JOURNAL_END 1
+#define BRIDGE_ACTION_PLAN 2
+
+/* Whether an action starts a recording session (the journal or the Plan tag). */
+static inline bool bridge_call_action_records(int action)
+{
+    return action == BRIDGE_ACTION_JOURNAL || action == BRIDGE_ACTION_PLAN;
+}
 
 /* Masks a number for logs: "len=10 last2=47". */
 void bridge_call_mask(const char *number, char *out, size_t capacity);

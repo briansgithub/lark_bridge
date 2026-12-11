@@ -123,6 +123,11 @@ static void test_action_numbers(void)
     CHECK(BRIDGE_ACTION_JOURNAL == 0 && BRIDGE_ACTION_JOURNAL_END == 1);
     CHECK(bridge_call_action_number("9995550100") == BRIDGE_ACTION_JOURNAL);
     CHECK(bridge_call_action_number("5550101") == BRIDGE_ACTION_JOURNAL_END);
+    /* The Plan tag (555-0102) records like the journal; 01 and 03+ do not. */
+    CHECK(bridge_call_action_number("9995550102") == BRIDGE_ACTION_PLAN);
+    CHECK(bridge_call_action_records(BRIDGE_ACTION_JOURNAL) && bridge_call_action_records(BRIDGE_ACTION_PLAN));
+    CHECK(!bridge_call_action_records(BRIDGE_ACTION_JOURNAL_END) && !bridge_call_action_records(3) &&
+          !bridge_call_action_records(-1));
     /* 555-0104 and 555-0105 (the journal's old numbers) are ordinary actions now. */
     CHECK(bridge_call_action_number("9995550104") == 4);
     CHECK(bridge_call_action_number("5550105") == 5);

@@ -23,6 +23,16 @@ final class PlanTag {
         return m.matches() ? m.group(1).trim() : null;
     }
 
+    /**
+     * payload() for an entry from the car's Plan tag (555-0102) when planTag: every word goes to
+     * Neon Relay, minus a spoken "plan" if there is one ("" for a bare "Plan", null for null).
+     */
+    static String payload(String transcript, boolean planTag) {
+        String p = payload(transcript);
+        if (!planTag || p != null || transcript == null) return p;
+        return transcript.trim();
+    }
+
     /** True when the entry should go to Neon Relay: tagged and something left to plan. */
     static boolean routesToNeonRelay(String transcript) {
         String p = payload(transcript);

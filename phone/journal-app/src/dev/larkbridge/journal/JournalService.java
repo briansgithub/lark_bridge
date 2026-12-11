@@ -185,8 +185,8 @@ public final class JournalService extends Service {
     void onAction(int action, String from) {
         main.post(() -> {
             J.log("action", "action", action, "from", from);
-            if (action == J.ACTION_JOURNAL) {
-                startSession();
+            if (action == J.ACTION_JOURNAL || action == J.ACTION_PLAN) {
+                startSession(action == J.ACTION_PLAN);
             } else if (action == J.ACTION_JOURNAL_END) {
                 endSession("the car hung up");
             } else if (action >= 0) {
@@ -205,7 +205,8 @@ public final class JournalService extends Service {
         });
     }
 
-    private void startSession() {
+    /** A car session: plan = the Plan tag (555-0102), whose entry goes to Neon Relay. */
+    private void startSession(boolean plan) {
         if (phoneId != null) stopPhoneSession("the car started a journal");
         if (sessionId != null || pending != null) {
             J.log("session_already_on", "id", sessionId != null ? sessionId : pending[0]);
@@ -218,6 +219,7 @@ public final class JournalService extends Service {
             return;
         }
         sessionStart = System.currentTimeMillis();
+        sessionPlan = plan;
         sessionId = new SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(new Date(sessionStart));
         File dir = new File(getExternalFilesDir(null), "journal");
         //noinspection ResultOfMethodCallIgnored
@@ -226,7 +228,7 @@ public final class JournalService extends Service {
         endWhy = null;
         wake.acquire(J.MAX_SESSION_MS + 60000L);
         main.postDelayed(maxLength, J.MAX_SESSION_MS);
-        J.log("session_start", "id", sessionId);
+        J.log("session_start", "id", sessionId, "plan", plan);
         updateNote();
         try {
             if (!JournalConnectionService.place(this)) {
@@ -319,7 +321,7 @@ public final class JournalService extends Service {
         }
         String ended = PhoneRecorder.SILENCE.equals(why) ? "silence on the phone"
                 : PhoneRecorder.TIME_LIMIT.equals(why) ? "time limit on the phone" : why + " on the phone";
-        queueEntry(id, start, ended, r.file, seconds, r.rms(), error, "phone");
+        queueEntry(id, start, ended, r.file, seconds, r.rms(), error, "phone", false);
     }
 
     /** From the ConnectionService (main thread). */
@@ -361,6 +363,7 @@ public final class JournalService extends Service {
     private boolean recorderDone;
     private String recorderError;
     private String[] pending;
+    private boolean sessionPlan;
 
     private void endSession(String why) {
         if (sessionId == null) return;
@@ -371,7 +374,7 @@ public final class JournalService extends Service {
             connection.endLocal();
             connection = null;
         }
-        pending = new String[] {sessionId, String.valueOf(sessionStart)};
+        pending = new String[] {sessionId, String.valueOf(sessionStart), sessionPlan ? "plan" : ""};
         sessionId = null;
         WavRecorder r = recorder;
         if (r == null) {
@@ -402,12 +405,14 @@ public final class JournalService extends Service {
             updateNote();
             return;
         }
-        queueEntry(id, start, why, r.file, seconds, r.rms(), recorderError, null);
+        queueEntry(id, start, why, r.file, seconds, r.rms(), recorderError, null, "plan".equals(p[2]));
     }
 
-    /** Transcribes a finished WAV and queues the entry. source: null for the car, "phone" for the phone mic. */
+    /** Transcribes a finished WAV and queues the entry. source: null for the car, "phone" for the phone mic.
+     *  plan: from the car's Plan tag (the entry carries "tag": "plan"). */
     private void queueEntry(final String id, final long start, final String why, final File wav,
-            final double seconds, final double rms, final String recorderError, final String source) {
+            final double seconds, final double rms, final String recorderError, final String source,
+            final boolean plan) {
         transcribing++;
         updateNote();
         Transcriber.run(this, main, wav, seconds, (text, engine, error) -> {
@@ -433,11 +438,13 @@ public final class JournalService extends Service {
                 entry.put("ended", why);
                 if (recorderError != null) entry.put("recorder_error", recorderError);
                 if (source != null) entry.put("source", source);
+                if (plan) entry.put("tag", "plan");
+                entry.put("words", text != null && !text.trim().isEmpty());
             } catch (JSONException e) {
                 throw new IllegalStateException(e);
             }
             J.log("entry", "id", id, "seconds", Math.round(seconds), "chars", body.length(),
-                    "engine", engine, "rms", Math.round(rms));
+                    "engine", engine, "rms", Math.round(rms), "plan", plan);
             if (!keep) {
                 J.log("audio_deleted", "file", wav.getName(), "ok", wav.delete());
             }
@@ -446,17 +453,19 @@ public final class JournalService extends Service {
     }
 
     /**
-     * Where a finished entry goes: "Plan ..." entries (PlanTag) are handed to Neon Relay without
-     * the tag; everything else, and any plan Neon Relay does not accept, goes to the Doc (a failed
+     * Where a finished entry goes: "Plan ..." entries (PlanTag) and entries from the car's Plan tag
+     * ("tag": "plan", 555-0102) are handed to Neon Relay without a spoken "plan"; everything else, and any plan Neon Relay does not accept, goes to the Doc (a failed
      * hand-off is marked in the entry and its text, so no transcript is lost). Silent either way.
      * docDryRun (adb ROUTE hook only): log the Doc decision without queueing the upload.
      */
     void route(JSONObject entry, long capturedAtMs, boolean docDryRun) {
         final String id = entry.optString("id");
         final String text = entry.optString("text");
-        final String payload = PlanTag.payload(text);
+        final boolean planTag = "plan".equals(entry.optString("tag"));
+        final String payload = PlanTag.payload(text, planTag && entry.optBoolean("words", true));
         if (payload == null || payload.isEmpty()) {
-            toDoc(entry, payload == null ? "doc" : "doc_bare_plan_tag", docDryRun);
+            toDoc(entry, payload != null ? "doc_bare_plan_tag" : planTag ? "doc_plan_tag_no_words" : "doc",
+                    docDryRun);
             return;
         }
         PlanHandoff.send(this, main, id, text, payload, capturedAtMs, (accepted, why) -> {
@@ -536,7 +545,8 @@ public final class JournalService extends Service {
     private Notification ongoing() {
         PendingIntent open = PendingIntent.getActivity(this, 0, new Intent(this, MainActivity.class),
                 PendingIntent.FLAG_IMMUTABLE);
-        String text = sessionId != null ? "Recording a journal entry" : "Waiting for the car's Journal tag";
+        String text = sessionId != null ? (sessionPlan ? "Recording a plan" : "Recording a journal entry")
+                : "Waiting for the car's Journal tag";
         if (sessionId == null && transcribing > 0) text = "Transcribing";
         if (sessionId == null && phoneId != null) text = "Recording a journal entry (phone mic)";
         Notification.Builder b = new Notification.Builder(this, CHANNEL)
