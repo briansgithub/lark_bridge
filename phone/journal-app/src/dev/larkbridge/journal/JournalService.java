@@ -159,6 +159,11 @@ public final class JournalService extends Service {
                 Intent relay = new Intent(J.RELAY_ACTION);
                 relay.putExtra("action", action);
                 sendBroadcast(relay);
+                String task = J.task(this, action);
+                if (task != null) {
+                    sendBroadcast(new Intent(J.TASKER_RUN).putExtra("task", task));
+                }
+                J.log("relay", "action", action, "task", task);
             }
         });
     }
@@ -381,6 +386,7 @@ public final class JournalService extends Service {
 
     private void pruneAudio() {
         File dir = new File(getExternalFilesDir(null), "journal");
+        dir.mkdirs(); /* made by the app, so files adb pushes there stay readable to it */
         File[] files = dir.listFiles();
         if (files == null) return;
         long cutoff = System.currentTimeMillis() - J.AUDIO_KEEP_MS;

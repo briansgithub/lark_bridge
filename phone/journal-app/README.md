@@ -18,8 +18,19 @@ How it works (see `docs/plan-voice-journal.md` and the firmware's `JOURNAL` logs
    Android's speech recognizer (fed in real time: faster feeds fail or garble), queues the entry
    and posts it to the Apps Script web app when online.
 
-Other actions (1-3, voice tags 555-0101..0103) are relayed as the broadcast
-`dev.larkbridge.journal.ACTION` (int extra `action`) for Tasker.
+Other actions (voice tags 555-01NN) are relayed as the broadcast `dev.larkbridge.journal.ACTION`
+(int extra `action`). Mapped ones also run a Tasker task through the "Car Cmd Remote" profile
+(`brian.carcmd.RUN`, string extra `task`):
+
+| Tag | Task | Tag | Task |
+|---|---|---|---|
+| 06 | Hotspot On | 10 | Nearest Dunkin |
+| 07 | Hotspot Off | 11 | Nearest Wawa |
+| 08 | Cheapest Gas | 12 | Play Liked Music |
+| 09 | Navigate Home | | |
+
+04 is the journal and 05 its end (reserved). Change the map with
+`CONFIG --es tasks "6=Hotspot On;7=..."`.
 
 ## Build and install
 

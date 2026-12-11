@@ -43,6 +43,11 @@ public final class ControlReceiver extends BroadcastReceiver {
             s.flush();
         } else if (a.endsWith(".CONFIG")) {
             config(ctx, s, intent.getStringExtra("url"), intent.getStringExtra("token"));
+            String tasks = intent.getStringExtra("tasks");
+            if (tasks != null) {
+                J.prefs(ctx).edit().putString("tasks", tasks).apply();
+                J.log("config_tasks", "tasks", tasks);
+            }
         } else if (a.endsWith(".TRANSCRIBE")) {
             String name = intent.getStringExtra("file");
             if (name == null || name.contains("/")) return;

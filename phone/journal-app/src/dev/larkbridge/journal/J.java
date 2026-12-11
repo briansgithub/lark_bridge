@@ -19,6 +19,13 @@ final class J {
     static final int ACTION_JOURNAL_END = 5;
     /** Actions other than the journal's go to Tasker as this broadcast, extra "action" (int). */
     static final String RELAY_ACTION = "dev.larkbridge.journal.ACTION";
+    /** Mapped actions also run a Tasker task through Brian's "Car Cmd Remote" profile
+     *  (Intent Received brian.carcmd.RUN -> Perform Task %task). */
+    static final String TASKER_RUN = "brian.carcmd.RUN";
+    /** Car voice tags 555-01NN -> Tasker task names ("Car Commands" project). Override with
+     *  adb CONFIG --es tasks "6=Hotspot On;7=Hotspot Off". */
+    static final String DEFAULT_TASKS = "6=Hotspot On;7=Hotspot Off;8=Cheapest Gas;9=Navigate Home;"
+            + "10=Nearest Dunkin;11=Nearest Wawa;12=Play Liked Music";
     static final long MAX_SESSION_MS = 20L * 60L * 1000L; /* the bridge ends at 10 min */
     static final long LOG_MAX_BYTES = 512L * 1024L;
     static final long AUDIO_KEEP_MS = 30L * 24L * 60L * 60L * 1000L;
@@ -48,6 +55,18 @@ final class J {
             p.edit().putString("token", t).apply();
         }
         return t;
+    }
+
+    /** The Tasker task for an action, or null. */
+    static String task(Context ctx, int action) {
+        for (String pair : prefs(ctx).getString("tasks", DEFAULT_TASKS).split(";")) {
+            int eq = pair.indexOf('=');
+            if (eq > 0 && pair.substring(0, eq).trim().equals(String.valueOf(action))) {
+                String name = pair.substring(eq + 1).trim();
+                return name.isEmpty() ? null : name;
+            }
+        }
+        return null;
     }
 
     static String url(Context ctx) {
