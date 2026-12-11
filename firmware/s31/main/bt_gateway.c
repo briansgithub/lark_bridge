@@ -687,6 +687,20 @@ static void journal_result(uint8_t code, const char *why)
     ESP_LOGI(TAG, "JOURNAL id=%u -> output: %s (%s)", id, bridge_call_result_name(code), why);
 }
 
+/* Ends the phone's side without waiting on AT: closes the journal call's audio link from here.
+ * While that link is open as plain CVSD SCO the phone answers no AT (7a bench 12-11: the end's
+ * XAPL timed out and the ACL died a minute later), so the XAPL alone cannot end the session.
+ * The app ends its call when the link drops; the XAPL that was queued then drains. */
+static void journal_close_audio(const char *why)
+{
+    esp_bd_addr_t peer;
+    if (!atomic_load_explicit(&s_hfp_audio_connected, memory_order_acquire) || !upstream_snapshot(peer)) {
+        return;
+    }
+    ESP_LOGI(TAG, "JOURNAL closing the phone's audio link (%s): %s", why,
+             esp_err_to_name(esp_hf_client_disconnect_audio(peer)));
+}
+
 /* The session failed on this side: the output ends the car's call when it gets the result.
  * tell_phone: send the phone the end too, so the app ends its call. */
 static void journal_fail(uint8_t code, const char *why, bool tell_phone)
@@ -701,6 +715,7 @@ static void journal_fail(uint8_t code, const char *why, bool tell_phone)
     if (tell_phone && phone_slc_up()) {
         phone_action_send(BRIDGE_ACTION_JOURNAL_END);
     }
+    journal_close_audio("failed");
 }
 
 static bool journal_masks_calls(uint32_t current_ms)
@@ -734,6 +749,7 @@ static esp_err_t phone_action_request(const bridge_call_command_t *command)
             return ESP_OK; /* nothing on the phone to end */
         }
         phone_action_send(action);
+        journal_close_audio("the car ended the session");
         return ESP_OK;
     }
     if (phone_slc_up()) {
