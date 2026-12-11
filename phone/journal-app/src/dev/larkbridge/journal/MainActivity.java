@@ -79,6 +79,11 @@ public final class MainActivity extends Activity {
         });
         col.addView(test);
 
+        Button commands = new Button(this);
+        commands.setText("Car voice commands (555-0100..0199)");
+        commands.setOnClickListener(v -> startActivity(new Intent(this, CommandsActivity.class)));
+        col.addView(commands);
+
         Button refresh = new Button(this);
         refresh.setText("Refresh status");
         refresh.setOnClickListener(v -> refresh());

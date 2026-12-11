@@ -1,0 +1,150 @@
+package dev.larkbridge.journal;
+
+import android.content.Context;
+
+import org.json.JSONException;
+import org.json.JSONObject;
+
+import java.util.ArrayList;
+import java.util.Iterator;
+import java.util.List;
+
+/**
+ * What each car voice-tag number (555-01NN, NN 00-99) does: a label (the contact's name) and an
+ * optional Tasker task plus search term, run through the "Car Cmd Remote" profile
+ * (broadcast brian.carcmd.RUN, extras task and term). 04 (journal) and 05 (its end) are handled by
+ * the bridge firmware and cannot be changed here. Stored as JSON in the app's settings.
+ */
+final class CommandMap {
+    static final int FIRST = 0;
+    static final int LAST = 99;
+    static final String CONTACT_ORG = "LarkBridge car command";
+
+    static final class Cmd {
+        final int n;
+        final String label;
+        final String task; /* "" = nothing runs (the relay broadcast is still sent) */
+        final String term;
+
+        Cmd(int n, String label, String task, String term) {
+            this.n = n;
+            this.label = label == null ? "" : label.trim();
+            this.task = task == null ? "" : task.trim();
+            this.term = term == null ? "" : term.trim();
+        }
+
+        String what() {
+            if (isFixed(n)) return n == J.ACTION_JOURNAL ? "voice journal (built in)" : "ends a journal (reserved)";
+            if (task.isEmpty()) return "no task";
+            return task + (term.isEmpty() ? "" : " (" + term + ")");
+        }
+    }
+
+    private CommandMap() {}
+
+    static boolean isFixed(int n) {
+        return n == J.ACTION_JOURNAL || n == J.ACTION_JOURNAL_END;
+    }
+
+    static String two(int n) {
+        return String.format(java.util.Locale.US, "%02d", n);
+    }
+
+    private static List<Cmd> defaults() {
+        List<Cmd> l = new ArrayList<>();
+        l.add(new Cmd(1, "Lantern", "", ""));
+        l.add(new Cmd(2, "Quiet Mode", "", ""));
+        l.add(new Cmd(3, "Status Report", "", ""));
+        l.add(new Cmd(6, "Hotspot On", "Hotspot On", ""));
+        l.add(new Cmd(7, "Hotspot Off", "Hotspot Off", ""));
+        l.add(new Cmd(8, "Cheapest Gas", "Cheapest Gas", ""));
+        l.add(new Cmd(9, "Navigate Home", "Navigate Home", ""));
+        l.add(new Cmd(10, "Nearest Dunkin", "Navigate Nearest", "dunkin"));
+        l.add(new Cmd(11, "Nearest Wawa", "Navigate Nearest", "wawa"));
+        l.add(new Cmd(12, "Play Liked Music", "Play Liked Music", ""));
+        return l;
+    }
+
+    /** All configured numbers plus the two fixed ones, sorted. */
+    static synchronized List<Cmd> load(Context ctx) {
+        String raw = J.prefs(ctx).getString("commands", null);
+        List<Cmd> l = new ArrayList<>();
+        if (raw == null) {
+            l.addAll(defaults());
+        } else {
+            try {
+                JSONObject o = new JSONObject(raw);
+                for (Iterator<String> it = o.keys(); it.hasNext(); ) {
+                    String k = it.next();
+                    JSONObject c = o.getJSONObject(k);
+                    l.add(new Cmd(Integer.parseInt(k), c.optString("label"), c.optString("task"),
+                            c.optString("term")));
+                }
+            } catch (JSONException | NumberFormatException e) {
+                J.log("commands_bad", "error", e.toString());
+                l.addAll(defaults());
+            }
+        }
+        l.removeIf(c -> isFixed(c.n));
+        l.add(new Cmd(J.ACTION_JOURNAL, "Journal", "", ""));
+        l.add(new Cmd(J.ACTION_JOURNAL_END, "Journal End (reserved)", "", ""));
+        l.sort((a, b) -> Integer.compare(a.n, b.n));
+        return l;
+    }
+
+    static synchronized void save(Context ctx, List<Cmd> list) {
+        JSONObject o = new JSONObject();
+        try {
+            for (Cmd c : list) {
+                if (isFixed(c.n)) continue;
+                JSONObject j = new JSONObject();
+                j.put("label", c.label);
+                j.put("task", c.task);
+                j.put("term", c.term);
+                o.put(String.valueOf(c.n), j);
+            }
+        } catch (JSONException e) {
+            throw new IllegalStateException(e);
+        }
+        J.prefs(ctx).edit().putString("commands", o.toString()).apply();
+        J.log("commands_saved", "count", o.length());
+    }
+
+    static Cmd get(Context ctx, int n) {
+        for (Cmd c : load(ctx)) if (c.n == n) return c;
+        return null;
+    }
+
+    /** Adds or replaces one number. */
+    static void put(Context ctx, Cmd cmd) {
+        List<Cmd> l = load(ctx);
+        l.removeIf(c -> c.n == cmd.n);
+        l.add(cmd);
+        save(ctx, l);
+    }
+
+    static void remove(Context ctx, int n) {
+        List<Cmd> l = load(ctx);
+        l.removeIf(c -> c.n == n);
+        save(ctx, l);
+    }
+
+    /** adb CONFIG --es tasks "6=Hotspot On;10=Navigate Nearest:dunkin" (labels = task names). */
+    static void putSpec(Context ctx, String spec) {
+        for (String pair : spec.split(";")) {
+            int eq = pair.indexOf('=');
+            if (eq <= 0) continue;
+            try {
+                int n = Integer.parseInt(pair.substring(0, eq).trim());
+                if (n < FIRST || n > LAST || isFixed(n)) continue;
+                String v = pair.substring(eq + 1).trim();
+                int colon = v.indexOf(':');
+                String task = colon < 0 ? v : v.substring(0, colon);
+                String term = colon < 0 ? "" : v.substring(colon + 1);
+                put(ctx, new Cmd(n, task, task, term));
+            } catch (NumberFormatException ignored) {
+                // skip
+            }
+        }
+    }
+}

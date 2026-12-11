@@ -50,9 +50,15 @@ public final class ControlReceiver extends BroadcastReceiver {
             }
             String tasks = intent.getStringExtra("tasks");
             if (tasks != null) {
-                J.prefs(ctx).edit().putString("tasks", tasks).apply();
+                CommandMap.putSpec(ctx, tasks);
                 J.log("config_tasks", "tasks", tasks);
             }
+        } else if (a.endsWith(".SYNC_CONTACTS")) {
+            final PendingResult pr = goAsync();
+            new Thread(() -> {
+                J.log("contacts_sync_result", "result", ContactsSync.run(ctx));
+                pr.finish();
+            }, "contacts-sync").start();
         } else if (a.endsWith(".TRANSCRIBE")) {
             String name = intent.getStringExtra("file");
             if (name == null || name.contains("/")) return;

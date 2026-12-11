@@ -22,11 +22,6 @@ final class J {
     /** Mapped actions also run a Tasker task through Brian's "Car Cmd Remote" profile
      *  (Intent Received brian.carcmd.RUN -> Perform Task %task). */
     static final String TASKER_RUN = "brian.carcmd.RUN";
-    /** Car voice tags 555-01NN -> Tasker task, optionally ":term" (sent as extra "term"; the
-     *  "Navigate Nearest" task searches for it). Override with adb CONFIG --es tasks "6=Hotspot On;
-     *  10=Navigate Nearest:dunkin". */
-    static final String DEFAULT_TASKS = "6=Hotspot On;7=Hotspot Off;8=Cheapest Gas;9=Navigate Home;"
-            + "10=Navigate Nearest:dunkin;11=Navigate Nearest:wawa;12=Play Liked Music";
     static final long MAX_SESSION_MS = 20L * 60L * 1000L; /* the bridge ends at 10 min */
     static final long LOG_MAX_BYTES = 512L * 1024L;
     static final long AUDIO_KEEP_MS = 30L * 24L * 60L * 60L * 1000L;
@@ -56,18 +51,6 @@ final class J {
             p.edit().putString("token", t).apply();
         }
         return t;
-    }
-
-    /** The Tasker task for an action, or null. */
-    static String task(Context ctx, int action) {
-        for (String pair : prefs(ctx).getString("tasks", DEFAULT_TASKS).split(";")) {
-            int eq = pair.indexOf('=');
-            if (eq > 0 && pair.substring(0, eq).trim().equals(String.valueOf(action))) {
-                String name = pair.substring(eq + 1).trim();
-                return name.isEmpty() ? null : name;
-            }
-        }
-        return null;
     }
 
     static String url(Context ctx) {

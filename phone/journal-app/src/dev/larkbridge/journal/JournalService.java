@@ -159,15 +159,14 @@ public final class JournalService extends Service {
                 Intent relay = new Intent(J.RELAY_ACTION);
                 relay.putExtra("action", action);
                 sendBroadcast(relay);
-                String task = J.task(this, action);
+                CommandMap.Cmd cmd = CommandMap.get(this, action);
+                String task = cmd == null || cmd.task.isEmpty() ? null : cmd.task;
                 if (task != null) {
-                    int colon = task.indexOf(':');
-                    Intent run = new Intent(J.TASKER_RUN)
-                            .putExtra("task", colon < 0 ? task : task.substring(0, colon).trim());
-                    if (colon >= 0) run.putExtra("term", task.substring(colon + 1).trim());
+                    Intent run = new Intent(J.TASKER_RUN).putExtra("task", task);
+                    if (!cmd.term.isEmpty()) run.putExtra("term", cmd.term);
                     sendBroadcast(run);
                 }
-                J.log("relay", "action", action, "task", task);
+                J.log("relay", "action", action, "task", task, "term", cmd == null ? null : cmd.term);
             }
         });
     }

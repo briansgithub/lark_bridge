@@ -19,18 +19,13 @@ How it works (see `docs/plan-voice-journal.md` and the firmware's `JOURNAL` logs
    and posts it to the Apps Script web app when online.
 
 Other actions (voice tags 555-01NN) are relayed as the broadcast `dev.larkbridge.journal.ACTION`
-(int extra `action`). Mapped ones also run a Tasker task through the "Car Cmd Remote" profile
-(`brian.carcmd.RUN`, string extra `task`):
-
-| Tag | Task | Tag | Task |
-|---|---|---|---|
-| 06 | Hotspot On | 10 | Navigate Nearest, term "dunkin" |
-| 07 | Hotspot Off | 11 | Navigate Nearest, term "wawa" |
-| 08 | Cheapest Gas | 12 | Play Liked Music |
-| 09 | Navigate Home | | |
-
-04 is the journal and 05 its end (reserved). Change the map with
-`CONFIG --es tasks "6=Hotspot On;7=..."`.
+(int extra `action`). Numbers 00-99 are configured in the app (main screen, "Car voice commands"):
+each has a name (the contact "NN Name"), an optional Tasker task and an optional term, run through
+the "Car Cmd Remote" profile (`brian.carcmd.RUN`, string extras `task` and `term`). "Sync contacts"
+creates or renames the (area) 555-01NN contacts in the phone's Google account; it never deletes
+(a removed number's contact becomes "NN Unassigned"). 04 (journal) and 05 (its end) are fixed by
+the bridge firmware. Defaults: 06 Hotspot On, 07 Hotspot Off, 08 Cheapest Gas, 09 Navigate Home,
+10 Navigate Nearest (dunkin), 11 Navigate Nearest (wawa), 12 Play Liked Music.
 
 ## Build and install
 
@@ -56,6 +51,8 @@ Keep the token and URL private (they allow appending to the Doc).
     am broadcast -n dev.larkbridge.journal/.ControlReceiver -a dev.larkbridge.journal.STATUS
     am broadcast -n dev.larkbridge.journal/.ControlReceiver -a dev.larkbridge.journal.FLUSH
     am broadcast -n dev.larkbridge.journal/.ControlReceiver -a dev.larkbridge.journal.CONFIG --es url URL --es token HEX
+    am broadcast -n dev.larkbridge.journal/.ControlReceiver -a dev.larkbridge.journal.CONFIG --es tasks "13=Navigate Nearest:costco"
+    am broadcast -n dev.larkbridge.journal/.ControlReceiver -a dev.larkbridge.journal.SYNC_CONTACTS
     am broadcast -n dev.larkbridge.journal/.ControlReceiver -a dev.larkbridge.journal.TRANSCRIBE --es file X.wav
 
 Recordings are deleted once transcribed (kept only when transcription fails); `CONFIG --ez keep_audio true` keeps them (pruned after 30 days).
