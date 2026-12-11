@@ -194,7 +194,13 @@ public final class QuickJournalActivity extends Activity {
         stopping = true;
         JournalService s = JournalService.instance;
         if (s != null && s.isPhoneRecording()) {
+            boolean tooSoon = s.phoneStopTooSoon();
             s.stopRecording("stop button");
+            if (tooSoon) { /* a double tap: the service keeps recording, so keep the overlay */
+                stopping = false;
+                toast("Recording just started: speak, then tap Stop & save");
+                return;
+            }
         } else {
             startService(new Intent(this, JournalService.class).setAction(JournalService.ACTION_PHONE_STOP));
         }

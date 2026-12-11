@@ -56,6 +56,10 @@ public final class JournalService extends Service {
     private static final long PHONE_SILENCE_MS = 4500L;
     private static final long PHONE_NO_SPEECH_MS = 15000L;
     private static final long PHONE_START_DELAY_MS = 350L; /* the start cue must not be recorded */
+    /** A stop this soon after a start is a double tap, not "save": ignored (the session goes on). */
+    static final long PHONE_MIN_STOP_MS = 2000L;
+    /** Phone clips shorter than this are deleted, never transcribed (an accidental start and stop). */
+    static final double PHONE_MIN_CLIP_S = 2.0;
 
     static volatile JournalService instance;
     private static final CopyOnWriteArrayList<Runnable> stateListeners = new CopyOnWriteArrayList<>();
@@ -301,6 +305,10 @@ public final class JournalService extends Service {
 
     private void stopPhoneSession(String why) {
         if (phoneId == null) return;
+        if (isUserStop(why) && phoneStopTooSoon()) {
+            J.log("phone_stop_ignored", "id", phoneId, "why", why, "ms", System.currentTimeMillis() - phoneStart);
+            return;
+        }
         J.log("phone_session_stop", "id", phoneId, "why", why);
         if (phoneRecorder != null) {
             phoneRecorder.finish(why); /* -> onPhoneEnded */
@@ -314,6 +322,11 @@ public final class JournalService extends Service {
         updateNote();
     }
 
+    /** Stops that come from a person's tap (not the car, silence or the time limit). */
+    static boolean isUserStop(String why) {
+        return "stop button".equals(why) || "second quick tap".equals(why) || "notification".equals(why);
+    }
+
     private void onPhoneEnded(PhoneRecorder r, String why, String error) {
         if (r != phoneRecorder) return;
         final String id = phoneId;
@@ -325,7 +338,7 @@ public final class JournalService extends Service {
         Cues.stop(this);
         double seconds = r.seconds();
         if (error != null) note("Journal recording problem", error);
-        if (seconds < 0.5 || r.rms() <= 0 || PhoneRecorder.NO_SPEECH.equals(why)) {
+        if (seconds < PHONE_MIN_CLIP_S || r.rms() <= 0 || PhoneRecorder.NO_SPEECH.equals(why)) {
             J.log("phone_session_discarded", "id", id, "why", why, "seconds", seconds, "error", error);
             //noinspection ResultOfMethodCallIgnored
             r.file.delete();
@@ -546,6 +559,11 @@ public final class JournalService extends Service {
     boolean isRecording() { return sessionId != null || phoneId != null; }
 
     boolean isPhoneRecording() { return phoneId != null; }
+
+    /** True in the first PHONE_MIN_STOP_MS of a phone session, when a tap on stop is ignored. */
+    boolean phoneStopTooSoon() {
+        return phoneId != null && System.currentTimeMillis() - phoneStart < PHONE_MIN_STOP_MS;
+    }
 
     boolean isCarSessionActive() { return sessionId != null; }
 
