@@ -47,6 +47,12 @@ public final class JournalService extends Service {
     private static final long RETRY_MS = 15L * 60L * 1000L;
 
     static volatile JournalService instance;
+    static volatile Runnable onStateChanged;
+
+    private static void notifyUi() {
+        Runnable r = onStateChanged;
+        if (r != null) r.run();
+    }
 
     private Handler main;
     private Uploader uploader;
@@ -74,7 +80,7 @@ public final class JournalService extends Service {
         @Override
         public void onReceive(Context ctx, Intent intent) {
             String cmd = intent.getStringExtra(EXTRA_CMD);
-            Object[] args = (Object[]) intent.getSerializableExtra(EXTRA_ARGS);
+            Object[] args = intent.getSerializableExtra(EXTRA_ARGS, Object[].class);
             BluetoothDevice device = intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE, BluetoothDevice.class);
             String name = null;
             try {
@@ -122,6 +128,7 @@ public final class JournalService extends Service {
         J.log("service_start", "fgs", fgs, "pending", uploader.pending(),
                 "configured", !J.url(this).isEmpty());
         uploader.flush();
+        notifyUi();
     }
 
     @Override
@@ -141,6 +148,7 @@ public final class JournalService extends Service {
         uploader.shutdown();
         instance = null;
         J.log("service_stop");
+        notifyUi();
         super.onDestroy();
     }
 
@@ -330,6 +338,22 @@ public final class JournalService extends Service {
 
     void flush() { uploader.flush(); }
 
+    boolean isRecording() { return sessionId != null; }
+
+    long recordingSeconds() {
+        if (sessionId == null) return 0;
+        if (recorder != null && recorder.frames() > 0) return Math.round(recorder.seconds());
+        return Math.max(0, (System.currentTimeMillis() - sessionStart) / 1000L);
+    }
+
+    boolean isRecorderRouted() { return recorder != null && recorder.routed(); }
+
+    int transcribingCount() { return transcribing; }
+
+    int pendingUploads() { return uploader == null ? 0 : uploader.pending(); }
+
+    String lastResultText() { return lastResult; }
+
     String status() {
         return "session " + (sessionId != null ? sessionId + " (recording " + (recorder != null
                 ? Math.round(recorder.seconds()) + " s" : "starting") + ")" : "idle")
@@ -353,7 +377,7 @@ public final class JournalService extends Service {
         String text = sessionId != null ? "Recording a journal entry" : "Waiting for the car's Journal tag";
         if (sessionId == null && transcribing > 0) text = "Transcribing";
         return new Notification.Builder(this, CHANNEL)
-                .setSmallIcon(android.R.drawable.ic_btn_speak_now)
+                .setSmallIcon(R.drawable.ic_stat_journal)
                 .setContentTitle("LarkBridge Journal")
                 .setContentText(text + " · " + lastResult)
                 .setContentIntent(open)
@@ -381,6 +405,7 @@ public final class JournalService extends Service {
 
     private void updateNote() {
         getSystemService(NotificationManager.class).notify(NOTE_ID, ongoing());
+        notifyUi();
     }
 
     private void note(String title, String text) {

@@ -1,9 +1,11 @@
 package dev.larkbridge.journal;
 
+import android.Manifest;
 import android.content.ContentProviderOperation;
 import android.content.ContentResolver;
 import android.content.ContentValues;
 import android.content.Context;
+import android.content.pm.PackageManager;
 import android.database.Cursor;
 import android.provider.ContactsContract.CommonDataKinds.Organization;
 import android.provider.ContactsContract.CommonDataKinds.Phone;
@@ -12,9 +14,13 @@ import android.provider.ContactsContract.Data;
 import android.provider.ContactsContract.RawContacts;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.TreeSet;
 
 /**
  * Keeps the phone's contacts "NN Label" = (area) 555-01NN in step with the command map, in the
@@ -22,20 +28,82 @@ import java.util.Map;
  * a number with no command keeps (or gets nothing new beyond) "NN Unassigned". Background thread.
  */
 final class ContactsSync {
+    static final class SyncReport {
+        final boolean hasPermission;
+        final boolean hasGoogleAccount;
+        final int totalExisting;
+        final Set<Integer> toCreate;
+        final Set<Integer> toRename;
+        final Set<Integer> readyUnassignedSlots;
+        final Map<Integer, String> existingNames;
+
+        SyncReport(boolean hasPermission, boolean hasGoogleAccount, int totalExisting,
+                Set<Integer> toCreate, Set<Integer> toRename, Set<Integer> readyUnassignedSlots,
+                Map<Integer, String> existingNames) {
+            this.hasPermission = hasPermission;
+            this.hasGoogleAccount = hasGoogleAccount;
+            this.totalExisting = totalExisting;
+            this.toCreate = Collections.unmodifiableSet(toCreate);
+            this.toRename = Collections.unmodifiableSet(toRename);
+            this.readyUnassignedSlots = Collections.unmodifiableSet(readyUnassignedSlots);
+            this.existingNames = Collections.unmodifiableMap(existingNames);
+        }
+
+        int pendingCount() { return toCreate.size() + toRename.size(); }
+        boolean inSync() { return hasPermission && pendingCount() == 0; }
+        boolean needsSync(int slot) { return toCreate.contains(slot) || toRename.contains(slot); }
+    }
+
     private ContactsSync() {}
 
-    static String run(Context ctx) {
+    /** Read-only diff between CommandMap and the phone's 555-01NN contacts. Background thread. */
+    static SyncReport inspect(Context ctx) {
+        if (ctx.checkSelfPermission(Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED) {
+            return new SyncReport(false, false, 0, Collections.emptySet(), Collections.emptySet(),
+                    Collections.emptySet(), Collections.emptyMap());
+        }
         ContentResolver cr = ctx.getContentResolver();
-        String area = J.prefs(ctx).getString("area", "732");
-
-        /* The Google account: the one other contacts on the phone already use. */
         String account = null;
         try (Cursor c = cr.query(RawContacts.CONTENT_URI, new String[] {RawContacts.ACCOUNT_NAME},
                 RawContacts.ACCOUNT_TYPE + "='com.google' AND " + RawContacts.DELETED + "=0", null, null)) {
             if (c != null && c.moveToFirst()) account = c.getString(0);
         }
 
-        /* Existing 555-01NN contacts: number -> raw contact id. */
+        Map<Integer, Long> existing = findExisting(cr);
+        Map<Integer, String> existingNames = new HashMap<>();
+        for (Map.Entry<Integer, Long> e : existing.entrySet()) {
+            String cur = currentName(cr, e.getValue());
+            existingNames.put(e.getKey(), cur == null ? "" : cur);
+        }
+
+        List<CommandMap.Cmd> cmds = CommandMap.load(ctx);
+        Map<Integer, String> wanted = new HashMap<>();
+        for (CommandMap.Cmd c : cmds) wanted.put(c.n, CommandMap.two(c.n) + " " + c.label);
+
+        Set<Integer> toCreate = new TreeSet<>();
+        Set<Integer> toRename = new TreeSet<>();
+        Set<Integer> readyUnassigned = new TreeSet<>();
+
+        for (Map.Entry<Integer, String> w : wanted.entrySet()) {
+            int n = w.getKey();
+            if (!existing.containsKey(n)) {
+                toCreate.add(n);
+            } else if (!w.getValue().equals(existingNames.get(n))) {
+                toRename.add(n);
+            }
+        }
+        for (int n : existing.keySet()) {
+            if (!wanted.containsKey(n)) {
+                if (!CommandMap.isFixed(n)) readyUnassigned.add(n);
+                String expected = CommandMap.two(n) + " Unassigned";
+                if (!expected.equals(existingNames.get(n))) toRename.add(n);
+            }
+        }
+        return new SyncReport(true, account != null, existing.size(), toCreate, toRename,
+                readyUnassigned, existingNames);
+    }
+
+    private static Map<Integer, Long> findExisting(ContentResolver cr) {
         Map<Integer, Long> existing = new HashMap<>();
         try (Cursor c = cr.query(Data.CONTENT_URI, new String[] {Data.RAW_CONTACT_ID, Phone.NUMBER},
                 Data.MIMETYPE + "=?", new String[] {Phone.CONTENT_ITEM_TYPE}, null)) {
@@ -48,6 +116,22 @@ final class ContactsSync {
                 }
             }
         }
+        return existing;
+    }
+
+    static String run(Context ctx) {
+        ContentResolver cr = ctx.getContentResolver();
+        String area = CommandMap.areaCode(ctx);
+
+        /* The Google account: the one other contacts on the phone already use. */
+        String account = null;
+        try (Cursor c = cr.query(RawContacts.CONTENT_URI, new String[] {RawContacts.ACCOUNT_NAME},
+                RawContacts.ACCOUNT_TYPE + "='com.google' AND " + RawContacts.DELETED + "=0", null, null)) {
+            if (c != null && c.moveToFirst()) account = c.getString(0);
+        }
+
+        /* Existing 555-01NN contacts: number -> raw contact id. */
+        Map<Integer, Long> existing = findExisting(cr);
 
         int created = 0, renamed = 0;
         ArrayList<ContentProviderOperation> ops = new ArrayList<>();

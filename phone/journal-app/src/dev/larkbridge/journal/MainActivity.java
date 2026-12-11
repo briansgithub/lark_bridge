@@ -2,119 +2,284 @@ package dev.larkbridge.journal;
 
 import android.Manifest;
 import android.app.Activity;
-import android.content.ClipData;
-import android.content.ClipboardManager;
 import android.content.Intent;
 import android.content.pm.PackageManager;
+import android.content.res.ColorStateList;
+import android.graphics.Color;
 import android.os.Bundle;
-import android.text.InputType;
+import android.os.Handler;
+import android.os.Looper;
+import android.view.Gravity;
 import android.view.View;
-import android.widget.Button;
-import android.widget.EditText;
+import android.view.ViewGroup;
+import android.view.WindowInsets;
+import android.widget.FrameLayout;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
-import android.widget.ScrollView;
 import android.widget.TextView;
-import android.widget.Toast;
 
 import java.util.ArrayList;
 import java.util.List;
 
-/** Setup and status. Opening it (re)starts the service with microphone access. */
+/**
+ * Primary Material 3 host activity with bottom navigation between the Voice Journal dashboard and
+ * the Car Voice Commands (555-0100..0199) configurator. Opening it (re)starts the foreground
+ * service with microphone access.
+ */
 public final class MainActivity extends Activity {
-    private TextView status;
-    private EditText url;
+    static final String EXTRA_TAB = "tab";
+    private static final int REQ_CORE_PERMS = 1;
+    private static final int REQ_CONTACTS_PERMS = 2;
+    private static final int REQ_TASKER_PICK = 101;
+
+    private Ui.Palette p;
+    private FrameLayout contentHost;
+    private FrameLayout snackHost;
+    private LinearLayout navBar;
+    private LinearLayout navJournal;
+    private LinearLayout navCommands;
+
+    private JournalView journalView;
+    private CommandsView commandsView;
+    private int activeTab = 0; // 0 = Journal, 1 = Commands
+    private CommandsView.TaskPickCallback pendingTaskPick;
+
+    private final Handler handler = new Handler(Looper.getMainLooper());
+    private final Runnable liveTick = new Runnable() {
+        @Override public void run() {
+            if (activeTab == 0 && journalView != null) {
+                journalView.refresh();
+                if (journalView.isLiveTicking()) handler.postDelayed(this, 1000);
+            }
+        }
+    };
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         J.init(this);
-        LinearLayout col = new LinearLayout(this);
-        col.setOrientation(LinearLayout.VERTICAL);
-        col.setPadding(40, 60, 40, 40);
+        Ui.setupEdgeToEdge(this);
+        p = Ui.palette(this);
 
-        TextView intro = new TextView(this);
-        intro.setText("LarkBridge Journal\n\nIn the car: press Voice, say \"Journal\" (the tag for 555-0100), "
-                + "wait for the beep, speak, then hang up with the wheel button. The entry is "
-                + "transcribed on this phone and appended to your Google Doc.\n");
-        col.addView(intro);
+        if ("commands".equalsIgnoreCase(getIntent().getStringExtra(EXTRA_TAB))) {
+            activeTab = 1;
+        }
 
-        status = new TextView(this);
-        col.addView(status);
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setBackgroundColor(p.surface);
 
-        TextView u = new TextView(this);
-        u.setText("\nApps Script web app URL (…/exec):");
-        col.addView(u);
-        url = new EditText(this);
-        url.setInputType(InputType.TYPE_TEXT_VARIATION_URI);
-        url.setText(J.url(this));
-        col.addView(url);
+        // Main content + snackbar overlay above bottom nav bar
+        FrameLayout middle = new FrameLayout(this);
+        contentHost = new FrameLayout(this);
+        middle.addView(contentHost, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
-        Button save = new Button(this);
-        save.setText("Save URL");
-        save.setOnClickListener(v -> {
-            J.prefs(this).edit().putString("url", url.getText().toString().trim()).apply();
-            Toast.makeText(this, "Saved", Toast.LENGTH_SHORT).show();
-            JournalService s = JournalService.instance;
-            if (s != null) s.flush();
-            refresh();
+        snackHost = new FrameLayout(this);
+        middle.addView(snackHost, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        root.addView(middle, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+
+        // Bottom Navigation Bar (Material 3)
+        root.addView(Ui.divider(this, p));
+        navBar = buildBottomNav();
+        root.addView(navBar, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        journalView = new JournalView(this, new JournalView.Host() {
+            @Override public void requestCorePermissions() { askCorePermissions(); }
+            @Override public void openCommandsTab() { selectTab(1); }
+            @Override public void showToast(String msg) { Ui.showSnackbar(snackHost, msg, null, null); }
         });
-        col.addView(save);
 
-        Button copy = new Button(this);
-        copy.setText("Copy token (for the script's TOKEN property)");
-        copy.setOnClickListener(v -> {
-            getSystemService(ClipboardManager.class).setPrimaryClip(
-                    ClipData.newPlainText("LarkBridge journal token", J.token(this)));
-            Toast.makeText(this, "Token copied", Toast.LENGTH_SHORT).show();
+        commandsView = new CommandsView(this, new CommandsView.Host() {
+            @Override public void requestContactsPermission() {
+                requestPermissions(new String[] {
+                        Manifest.permission.READ_CONTACTS, Manifest.permission.WRITE_CONTACTS
+                }, REQ_CONTACTS_PERMS);
+            }
+            @Override public void launchTaskerPicker(CommandsView.TaskPickCallback cb) {
+                pendingTaskPick = cb;
+                try {
+                    startActivityForResult(TaskCatalog.pickTaskIntent(), REQ_TASKER_PICK);
+                } catch (Exception e) {
+                    pendingTaskPick = null;
+                    Ui.showSnackbar(snackHost, "Couldn't open Tasker picker", null, null);
+                }
+            }
+            @Override public void showSnackbar(String msg, String actionLabel, Runnable action) {
+                Ui.showSnackbar(snackHost, msg, actionLabel, action);
+            }
+            @Override public void onBackPressedFromCommands() { selectTab(0); }
+            @Override public void onCommandsChanged() {
+                if (journalView != null) journalView.refresh();
+            }
+        }, false);
+
+        contentHost.addView(journalView.view(), new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        contentHost.addView(commandsView.view(), new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        root.setOnApplyWindowInsetsListener((v, insets) -> {
+            int top = insets.getInsets(WindowInsets.Type.statusBars()).top;
+            int bottom = insets.getInsets(WindowInsets.Type.navigationBars()).bottom;
+            contentHost.setPadding(0, top, 0, 0);
+            navBar.setPadding(Ui.dp(this, 16), Ui.dp(this, 8), Ui.dp(this, 16), bottom + Ui.dp(this, 8));
+            return insets;
         });
-        col.addView(copy);
 
-        Button test = new Button(this);
-        test.setText("Test: 10 s journal now (bridge must be connected)");
-        test.setOnClickListener(v -> {
-            JournalService s = JournalService.instance;
-            if (s == null) return;
-            s.onAction(J.ACTION_JOURNAL, "test button");
-            status.postDelayed(() -> s.onAction(J.ACTION_JOURNAL_END, "test button"), 10000);
+        setContentView(root);
+        selectTab(activeTab);
+        askCorePermissions();
+    }
+
+    private LinearLayout buildBottomNav() {
+        LinearLayout bar = new LinearLayout(this);
+        bar.setOrientation(LinearLayout.HORIZONTAL);
+        bar.setBackgroundColor(p.surfaceContainer);
+        bar.setWeightSum(2f);
+        bar.setPadding(Ui.dp(this, 16), Ui.dp(this, 8), Ui.dp(this, 16), Ui.dp(this, 8));
+
+        navJournal = buildNavItem(R.drawable.ic_mic, "Journal", v -> selectTab(0));
+        navCommands = buildNavItem(R.drawable.ic_dialpad, "Commands", v -> selectTab(1));
+
+        bar.addView(navJournal, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        bar.addView(navCommands, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        return bar;
+    }
+
+    private LinearLayout buildNavItem(int iconRes, String label, View.OnClickListener onClick) {
+        LinearLayout item = new LinearLayout(this);
+        item.setOrientation(LinearLayout.VERTICAL);
+        item.setGravity(Gravity.CENTER_HORIZONTAL);
+        item.setPadding(Ui.dp(this, 4), Ui.dp(this, 4), Ui.dp(this, 4), Ui.dp(this, 4));
+        item.setClickable(true);
+        item.setFocusable(true);
+        item.setOnClickListener(v -> {
+            Ui.tick(v);
+            onClick.onClick(v);
         });
-        col.addView(test);
 
-        Button commands = new Button(this);
-        commands.setText("Car voice commands (555-0100..0199)");
-        commands.setOnClickListener(v -> startActivity(new Intent(this, CommandsActivity.class)));
-        col.addView(commands);
+        FrameLayout pill = new FrameLayout(this);
+        pill.setTag("pill");
+        LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(Ui.dp(this, 64), Ui.dp(this, 32));
+        ImageView iv = new ImageView(this);
+        iv.setTag("icon");
+        iv.setImageResource(iconRes);
+        pill.addView(iv, new FrameLayout.LayoutParams(Ui.dp(this, 22), Ui.dp(this, 22), Gravity.CENTER));
+        item.addView(pill, plp);
 
-        Button refresh = new Button(this);
-        refresh.setText("Refresh status");
-        refresh.setOnClickListener(v -> refresh());
-        col.addView(refresh);
+        TextView tv = Ui.text(this, label, 12f, p.onSurfaceVariant, Ui.SANS_MEDIUM);
+        tv.setTag("label");
+        tv.setGravity(Gravity.CENTER_HORIZONTAL);
+        tv.setPadding(0, Ui.dp(this, 4), 0, 0);
+        item.addView(tv, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        return item;
+    }
 
-        ScrollView scroll = new ScrollView(this);
-        scroll.addView(col);
-        setContentView(scroll);
-        askPermissions();
+    private void updateNavItem(LinearLayout item, boolean active) {
+        FrameLayout pill = item.findViewWithTag("pill");
+        ImageView iv = item.findViewWithTag("icon");
+        TextView tv = item.findViewWithTag("label");
+        pill.setBackground(active
+                ? Ui.roundBg(this, p.secondaryContainer, 16f)
+                : Ui.ripple(this, Color.TRANSPARENT, p.ripple, 16f));
+        iv.setImageTintList(ColorStateList.valueOf(active ? p.onSecondaryContainer : p.onSurfaceVariant));
+        tv.setTextColor(active ? p.onSurface : p.onSurfaceVariant);
+        tv.setTypeface(active ? Ui.SANS_MEDIUM : Ui.SANS);
+    }
+
+    private void selectTab(int tab) {
+        activeTab = tab;
+        journalView.view().setVisibility(tab == 0 ? View.VISIBLE : View.GONE);
+        commandsView.view().setVisibility(tab == 1 ? View.VISIBLE : View.GONE);
+        updateNavItem(navJournal, tab == 0);
+        updateNavItem(navCommands, tab == 1);
+        if (tab == 0) {
+            journalView.refresh();
+            scheduleTickIfNeeded();
+        } else {
+            handler.removeCallbacks(liveTick);
+            commandsView.refresh();
+        }
+    }
+
+    private void scheduleTickIfNeeded() {
+        handler.removeCallbacks(liveTick);
+        if (activeTab == 0 && journalView != null && journalView.isLiveTicking()) {
+            handler.postDelayed(liveTick, 1000);
+        }
     }
 
     @Override
     protected void onResume() {
         super.onResume();
+        JournalService.onStateChanged = () -> runOnUiThread(() -> {
+            if (activeTab == 0 && journalView != null) {
+                journalView.refresh();
+                scheduleTickIfNeeded();
+            }
+        });
         startServiceIfAllowed();
-        refresh();
+        if (activeTab == 0) {
+            journalView.refresh();
+            scheduleTickIfNeeded();
+        } else {
+            commandsView.refresh();
+        }
     }
 
-    private void askPermissions() {
+    @Override
+    protected void onPause() {
+        JournalService.onStateChanged = null;
+        handler.removeCallbacks(liveTick);
+        super.onPause();
+    }
+
+    private void askCorePermissions() {
         List<String> missing = new ArrayList<>();
-        for (String p : new String[] {Manifest.permission.RECORD_AUDIO, Manifest.permission.BLUETOOTH_CONNECT,
+        for (String perm : new String[] {
+                Manifest.permission.RECORD_AUDIO,
+                Manifest.permission.BLUETOOTH_CONNECT,
                 Manifest.permission.POST_NOTIFICATIONS}) {
-            if (checkSelfPermission(p) != PackageManager.PERMISSION_GRANTED) missing.add(p);
+            if (checkSelfPermission(perm) != PackageManager.PERMISSION_GRANTED) missing.add(perm);
         }
-        if (!missing.isEmpty()) requestPermissions(missing.toArray(new String[0]), 1);
+        if (!missing.isEmpty()) requestPermissions(missing.toArray(new String[0]), REQ_CORE_PERMS);
     }
 
     @Override
     public void onRequestPermissionsResult(int code, String[] permissions, int[] results) {
-        startServiceIfAllowed();
-        refresh();
+        if (code == REQ_CORE_PERMS) {
+            startServiceIfAllowed();
+            if (journalView != null) journalView.refresh();
+        } else if (code == REQ_CONTACTS_PERMS) {
+            if (results.length == 2 && results[0] == PackageManager.PERMISSION_GRANTED
+                    && results[1] == PackageManager.PERMISSION_GRANTED) {
+                if (commandsView != null) commandsView.onContactsPermissionGranted();
+            } else {
+                Ui.showSnackbar(snackHost, "Contacts permission is needed to sync car numbers", null, null);
+            }
+        }
+    }
+
+    @Override
+    @SuppressWarnings("deprecation")
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == REQ_TASKER_PICK) {
+            CommandsView.TaskPickCallback cb = pendingTaskPick;
+            pendingTaskPick = null;
+            if (resultCode == RESULT_OK && data != null && cb != null) {
+                String picked = data.getDataString();
+                if (picked != null && !picked.trim().isEmpty()) {
+                    cb.onTaskPicked(picked.trim());
+                }
+            }
+        }
     }
 
     private void startServiceIfAllowed() {
@@ -125,14 +290,5 @@ public final class MainActivity extends Activity {
         if (JournalService.instance == null) {
             startForegroundService(new Intent(this, JournalService.class));
         }
-    }
-
-    private void refresh() {
-        JournalService s = JournalService.instance;
-        String doc = J.prefs(this).getString("doc", "");
-        status.setText("Status: " + (s == null ? "service not running (allow the microphone and "
-                + "Bluetooth permissions)" : s.status())
-                + (doc.isEmpty() ? "" : "\nDoc id: " + doc));
-        status.setVisibility(View.VISIBLE);
     }
 }

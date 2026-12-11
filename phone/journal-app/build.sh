@@ -41,11 +41,19 @@ for f in "$BT/aapt2$X" "$BT/zipalign$X" "$BT/lib/d8.jar" "$BT/lib/apksigner.jar"
 done
 
 rm -rf -- "$OUT"
-mkdir -p "$OUT/assets" "$OUT/classes" "$OUT/dex"
+mkdir -p "$OUT/assets" "$OUT/classes" "$OUT/dex" "$OUT/gen"
+
+LINK_ARGS=()
+if [[ -d "$HERE/res" ]]; then
+    echo "== aapt2 compile"
+    "$BT/aapt2$X" compile --dir "$(p "$HERE/res")" -o "$(p "$OUT/res.zip")"
+    LINK_ARGS+=("$(p "$OUT/res.zip")")
+fi
 
 echo "== aapt2 link"
 "$BT/aapt2$X" link -o "$(p "$OUT/res.apk")" -I "$(p "$ANDROID_JAR")" \
-    --manifest "$(p "$HERE/AndroidManifest.xml")" --min-sdk-version "$MIN_SDK"
+    --manifest "$(p "$HERE/AndroidManifest.xml")" --min-sdk-version "$MIN_SDK" \
+    --java "$(p "$OUT/gen")" "${LINK_ARGS[@]}"
 
 echo "== javac"
 # android.jar lacks LambdaMetafactory, which javac needs to compile lambdas (d8 desugars them).
@@ -63,7 +71,7 @@ STUB
 "$JDK/bin/javac$X" -source 8 -target 8 -Xlint:-options -bootclasspath "$(p "$ANDROID_JAR")"     -d "$(p "$OUT/stubclasses")" "$(p "$OUT/stub/java/lang/invoke/LambdaMetafactory.java")"
 : > "$OUT/sources.txt"
 while IFS= read -r -d '' src; do printf '"%s"\n' "$(p "$src")"; done > "$OUT/sources.txt" \
-    < <(find "$HERE/src" -name '*.java' -print0 | sort -z)
+    < <(find "$HERE/src" "$OUT/gen" -name '*.java' -print0 | sort -z)
 "$JDK/bin/javac$X" -source 8 -target 8 -Xlint:-options -Xlint:deprecation -encoding UTF-8 \
     -bootclasspath "$(p "$ANDROID_JAR")" -classpath "$(p "$OUT/stubclasses")" -d "$(p "$OUT/classes")" "@$(p "$OUT/sources.txt")"
 

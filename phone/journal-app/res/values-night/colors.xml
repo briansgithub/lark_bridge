@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Material 3 Dynamic Color (Dark, API 33 fallback using system tonal palette) -->
+    <color name="md_surface">@android:color/system_neutral1_900</color>
+    <color name="md_surface_container_low">#181C20</color>
+    <color name="md_surface_container">#1E2328</color>
+    <color name="md_surface_container_high">#282D33</color>
+    <color name="md_surface_container_highest">#333940</color>
+
+    <color name="md_on_surface">@android:color/system_neutral1_100</color>
+    <color name="md_on_surface_variant">@android:color/system_neutral2_200</color>
+
+    <color name="md_primary">@android:color/system_accent1_200</color>
+    <color name="md_on_primary">@android:color/system_accent1_800</color>
+    <color name="md_primary_container">@android:color/system_accent1_700</color>
+    <color name="md_on_primary_container">@android:color/system_accent1_100</color>
+
+    <color name="md_secondary_container">@android:color/system_accent2_700</color>
+    <color name="md_on_secondary_container">@android:color/system_accent2_100</color>
+
+    <color name="md_tertiary">@android:color/system_accent3_200</color>
+    <color name="md_tertiary_container">@android:color/system_accent3_700</color>
+    <color name="md_on_tertiary_container">@android:color/system_accent3_100</color>
+
+    <color name="md_outline">@android:color/system_neutral2_400</color>
+    <color name="md_outline_variant">@android:color/system_neutral2_700</color>
+
+    <color name="md_error">#F2B8B5</color>
+    <color name="md_on_error">#601410</color>
+    <color name="md_error_container">#8C1D18</color>
+    <color name="md_on_error_container">#F9DEDC</color>
+
+    <!-- Semantic status & category accents (Dark) -->
+    <color name="status_ok">#81C995</color>
+    <color name="status_ok_container">#163822</color>
+    <color name="status_warn">#FDD663</color>
+    <color name="status_warn_container">#3E2E0C</color>
+    <color name="cat_teal">#70D8D6</color>
+    <color name="cat_teal_container">#123B3B</color>
+    <color name="cat_amber">#FFB95C</color>
+    <color name="cat_amber_container">#432C0C</color>
+    <color name="cat_purple">#D0BCFF</color>
+    <color name="cat_purple_container">#3B2959</color>
+    <color name="cat_coral">#FFB59D</color>
+    <color name="cat_coral_container">#4D2216</color>
+    <color name="scrim">#99000000</color>
+</resources>

@@ -6,8 +6,13 @@ import org.json.JSONException;
 import org.json.JSONObject;
 
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashMap;
 import java.util.Iterator;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.TreeSet;
 
 /**
  * What each car voice-tag number (555-01NN, NN 00-99) does: a label (the contact's name) and an
@@ -48,6 +53,62 @@ final class CommandMap {
 
     static String two(int n) {
         return String.format(java.util.Locale.US, "%02d", n);
+    }
+
+    static String areaCode(Context ctx) {
+        String a = J.prefs(ctx).getString("area", "732");
+        return a != null && a.matches("[0-9]{3}") ? a : "732";
+    }
+
+    static void setAreaCode(Context ctx, String area) {
+        if (area != null && area.matches("[0-9]{3}")) {
+            J.prefs(ctx).edit().putString("area", area).apply();
+        }
+    }
+
+    static String formatPhone(Context ctx, int n) {
+        return "(" + areaCode(ctx) + ") 555-01" + two(n);
+    }
+
+    static String formatShortPhone(int n) {
+        return "555-01" + two(n);
+    }
+
+    static Map<Integer, Cmd> loadMap(Context ctx) {
+        Map<Integer, Cmd> map = new HashMap<>();
+        for (Cmd c : load(ctx)) map.put(c.n, c);
+        return map;
+    }
+
+    /** Picks the smartest next free slot: existing unassigned contacts first, then 01..99, then 00. */
+    static int firstFree(Context ctx, Set<Integer> preferred) {
+        Map<Integer, Cmd> used = loadMap(ctx);
+        if (preferred != null && !preferred.isEmpty()) {
+            for (int n : new TreeSet<>(preferred)) {
+                if (n >= FIRST && n <= LAST && !isFixed(n) && !used.containsKey(n)) return n;
+            }
+        }
+        for (int n = FIRST; n <= LAST; n++) {
+            if (!isFixed(n) && !used.containsKey(n)) return n;
+        }
+        return -1;
+    }
+
+    static List<Integer> nextFreeSlots(Context ctx, Set<Integer> preferred, int limit) {
+        Map<Integer, Cmd> used = loadMap(ctx);
+        List<Integer> out = new ArrayList<>();
+        if (preferred != null && !preferred.isEmpty()) {
+            for (int n : new TreeSet<>(preferred)) {
+                if (n >= FIRST && n <= LAST && !isFixed(n) && !used.containsKey(n)) {
+                    out.add(n);
+                    if (out.size() >= limit) return out;
+                }
+            }
+        }
+        for (int n = FIRST; n <= LAST && out.size() < limit; n++) {
+            if (!isFixed(n) && !used.containsKey(n) && !out.contains(n)) out.add(n);
+        }
+        return out;
     }
 
     private static List<Cmd> defaults() {
