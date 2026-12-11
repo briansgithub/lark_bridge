@@ -24,8 +24,8 @@ Other actions (voice tags 555-01NN) are relayed as the broadcast `dev.larkbridge
 
 | Tag | Task | Tag | Task |
 |---|---|---|---|
-| 06 | Hotspot On | 10 | Nearest Dunkin |
-| 07 | Hotspot Off | 11 | Nearest Wawa |
+| 06 | Hotspot On | 10 | Navigate Nearest, term "dunkin" |
+| 07 | Hotspot Off | 11 | Navigate Nearest, term "wawa" |
 | 08 | Cheapest Gas | 12 | Play Liked Music |
 | 09 | Navigate Home | | |
 

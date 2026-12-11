@@ -161,7 +161,11 @@ public final class JournalService extends Service {
                 sendBroadcast(relay);
                 String task = J.task(this, action);
                 if (task != null) {
-                    sendBroadcast(new Intent(J.TASKER_RUN).putExtra("task", task));
+                    int colon = task.indexOf(':');
+                    Intent run = new Intent(J.TASKER_RUN)
+                            .putExtra("task", colon < 0 ? task : task.substring(0, colon).trim());
+                    if (colon >= 0) run.putExtra("term", task.substring(colon + 1).trim());
+                    sendBroadcast(run);
                 }
                 J.log("relay", "action", action, "task", task);
             }
