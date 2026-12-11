@@ -96,6 +96,14 @@ bool bridge_call_dial_allowed(const char *number, const char *allowed, bool fict
  * other number. */
 int bridge_call_action_number(const char *number);
 
+/* Voice journal (docs/plan-voice-journal.md): the car's tag for 555-0104 starts a session. The
+ * output shows the car a call (OK, call active, car SCO open) and sends ACTION "4" to the S31;
+ * the car's hang-up ends it with ACTION "5". 555-0105 itself is reserved (answered ERROR).
+ * The S31 answers ACTION "4" with CALL_RESULT (same id): OK once the phone has the start,
+ * anything else = the session failed (also later, e.g. the phone's audio link dropped). */
+#define BRIDGE_ACTION_JOURNAL 4
+#define BRIDGE_ACTION_JOURNAL_END 5
+
 /* Masks a number for logs: "len=10 last2=47". */
 void bridge_call_mask(const char *number, char *out, size_t capacity);
 

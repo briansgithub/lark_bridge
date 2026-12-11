@@ -10,7 +10,8 @@
 
 esp_err_t s31_bt_gateway_init(void);
 bool s31_bt_phone_connected(void);
-/* A car voice-tag action waits for, or just used, the phone's HFP (presence keeps it up). */
+/* A car voice-tag action waits for, or just used, the phone's HFP, or a voice journal session is
+ * on (presence keeps HFP up). */
 bool s31_bt_phone_action_wants_hfp(void);
 bool s31_bt_avrcp_command_supported(uint8_t command);
 /* origin identifies the car tap (bridge_tap_origin of output session and sequence); a repeat
@@ -29,6 +30,9 @@ bool s31_bt_call_test(const char *target, const char *verb, const char *arg);
 esp_err_t s31_bt_call_command(const bridge_call_command_t *command);
 /* Copies the phone's call state; returns a generation that changes with it. */
 uint32_t s31_bt_call_state(bridge_call_state_t *state);
+/* The same for the output: during a voice journal session (and S31_JOURNAL_MASK_TAIL_MS after)
+ * the phone's own journal call is hidden; only a ringing incoming call shows. */
+uint32_t s31_bt_call_state_for_output(bridge_call_state_t *state);
 /* Takes the phone's answer to the last command (or a timeout), once. */
 bool s31_bt_call_take_result(bridge_call_result_t *result);
 void s31_bt_call_counters(uint32_t *commands, uint32_t *failures);

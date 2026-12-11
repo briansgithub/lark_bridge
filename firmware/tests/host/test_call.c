@@ -119,6 +119,9 @@ static void test_action_numbers(void)
     CHECK(bridge_call_action_number("*5550101") == -1);
     CHECK(bridge_call_action_number("999-555-0101") == -1); /* the car sends digits only */
     CHECK(bridge_call_action_number("911") == -1);
+    /* The journal tag (555-0104) and its reserved end number (555-0105). */
+    CHECK(bridge_call_action_number("9995550104") == BRIDGE_ACTION_JOURNAL);
+    CHECK(bridge_call_action_number("5550105") == BRIDGE_ACTION_JOURNAL_END);
     CHECK(bridge_call_action_number("") == -1);
     CHECK(bridge_call_action_number(NULL) == -1);
 

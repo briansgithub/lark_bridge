@@ -275,7 +275,7 @@ static void send_call_updates(TickType_t now)
         }
     }
     bridge_call_state_t state;
-    uint32_t gen = s31_bt_call_state(&state);
+    uint32_t gen = s31_bt_call_state_for_output(&state);
     if (gen == s_call_sent_gen && (now - s_call_sent_at) < pdMS_TO_TICKS(2000U)) {
         return;
     }

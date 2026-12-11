@@ -109,6 +109,9 @@ enum {
     S31_ACTION_OK_BEEP_MS = 150,
     S31_ACTION_FAIL_BEEP_HZ = 330,
     S31_ACTION_FAIL_BEEP_MS = 700,
+    /* Voice journal: "speak now" once the phone's audio link is up. */
+    S31_JOURNAL_GO_BEEP_HZ = 880,
+    S31_JOURNAL_GO_BEEP_MS = 300,
 };
 
 #define S31_BT_DEVICE_NAME "LarkBridge"
