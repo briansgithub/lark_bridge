@@ -6,8 +6,8 @@ to HFP. It never falls back to raw LARK samples. Only an explicitly labeled H10 
 
 ## Capture topology
 
-Do not attempt to stream PCM over the 115200-baud inter-board UART. It carries control and status
-only. Use three synchronized stimulus/capture artifacts:
+Do not attempt to stream these captures over the inter-board UART. It carries control, status and
+only the car-mic uplink (8 kHz). Use three synchronized stimulus/capture artifacts:
 
 1. `reference.wav`: the exact speech or multitone stimulus played by the far-end computer into the
    active Pixel call.

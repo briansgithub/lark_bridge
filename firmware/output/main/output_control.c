@@ -11,6 +11,7 @@
 #include "freertos/queue.h"
 #include "freertos/task.h"
 #include "output_avrcp_meta.h"
+#include "output_call_audio.h"
 #include "output_hfp_ag.h"
 #include "output_audio.h"
 #include "output_policy.h"
@@ -566,6 +567,28 @@ static void run_link_test(uint32_t now)
 }
 #endif
 
+/* The car's mic, while the car's SCO is up, to an S31 that takes it. At most a
+ * few frames per loop (about 10 ms): 2 at 8 kHz, 3 at 16 kHz. */
+static void send_call_audio(uint32_t current_ms) {
+    bool wanted = (s_remote_capabilities & BRIDGE_CAP_CALL_AUDIO) != 0U && output_control_link_alive();
+    tx_request_t request;
+
+    output_call_audio_mic_wanted(wanted);
+    if (!wanted) {
+        return;
+    }
+    request.type = BRIDGE_MESSAGE_CALL_AUDIO;
+    request.reliable = false;
+    for (unsigned frame = 0U; frame < 8U; ++frame) {
+        size_t length = output_call_audio_take_mic(request.payload, sizeof(request.payload));
+        if (length == 0U) {
+            break;
+        }
+        request.payload_length = (uint16_t)length;
+        transmit_request(&request, current_ms);
+    }
+}
+
 static void control_task(void *context) {
     bridge_stream_decoder_t decoder;
     bridge_packet_t packet;
@@ -611,6 +634,7 @@ static void control_task(void *context) {
             transmit_request(&request, current_ms);
         }
         retry_pending(current_ms);
+        send_call_audio(current_ms);
 #if CONFIG_LARKBRIDGE_TEST_IMAGE
         run_link_test(current_ms);
 #endif
@@ -686,6 +710,12 @@ esp_err_t output_control_start(void) {
         return error;
     }
     error = uart_driver_install(CONTROL_UART, 2048U, 1024U, 0, NULL, 0);
+    if (error != ESP_OK) {
+        return error;
+    }
+    /* At 921600 baud the default RX interrupt threshold (120 of the 128-byte FIFO)
+     * leaves 87 us for interrupt latency; 64 leaves about 700 us, as 115200 did. */
+    error = uart_set_rx_full_threshold(CONTROL_UART, 64U);
     if (error != ESP_OK) {
         return error;
     }

@@ -13,6 +13,7 @@
 #include "nvs_flash.h"
 #include "output_audio.h"
 #include "output_bluetooth.h"
+#include "output_call_audio.h"
 #include "output_control.h"
 #include "output_sink_policy.h"
 #include "output_telemetry.h"
@@ -160,8 +161,10 @@ void app_main(void) {
         if (output_bluetooth_peer_connected()) {
             ready |= BRIDGE_READY_PEER;
         }
-        if (output_bluetooth_audio_streaming() && output_audio_clock_active() &&
-            output_control_link_alive()) {
+        /* Audio path to the car: its A2DP stream, or its call link (SCO) in a
+         * forwarded call, when the car suspends A2DP. */
+        if ((output_bluetooth_audio_streaming() || output_call_audio_rate() != 0U) &&
+            output_audio_clock_active() && output_control_link_alive()) {
             ready |= BRIDGE_READY_AUDIO;
         }
         if (output_bluetooth_car_released_for_phone()) {

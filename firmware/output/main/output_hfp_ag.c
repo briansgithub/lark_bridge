@@ -11,6 +11,8 @@
 #include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "output_bluetooth.h"
+#include "output_bt_role.h"
+#include "output_call_audio.h"
 #include "output_control.h"
 #include "output_fake_call.h"
 #include "output_peer_store.h"
@@ -24,6 +26,9 @@ static const char *TAG = "output_hfp_ag";
 #define DIAL_ANSWER_TIMEOUT_MS 4000U
 /* Least time between two call-state changes shown to the car. */
 #define CAR_INDICATOR_GAP_MS 100U
+/* A forwarded call whose car SCO is not up: ask the car again this often, this many times. */
+#define CAR_SCO_RETRY_MS 3000U
+#define CAR_SCO_TRIES 3U
 
 static bool s_enabled = true;
 static atomic_bool s_call_fwd;
@@ -56,6 +61,35 @@ static uint32_t s_dial_deadline_ms;
 static uint8_t s_next_id = 1U;
 static _Atomic uint32_t s_fwd_sent;
 static _Atomic uint32_t s_fwd_failed;
+
+/* The car's call audio link (SCO). Held open during a forwarded call: the CR-V
+ * shows "Handset Mode" without it (docs/plan-car-call-audio.md). */
+static atomic_bool s_sco_up;
+static uint32_t s_sco_try_ms;  /* control task only */
+static uint32_t s_sco_tries;   /* control task only */
+static uint32_t s_sco_drop_ms; /* control task only */
+static uint32_t s_role_asks;   /* control task only: central requests during this call */
+static uint32_t s_role_read_ms; /* control task only */
+static bool s_sco_seen;        /* control task only: SCO was up during this call */
+
+/* Voice journal (car voice tag 555-0100; bridge_call.h, docs/plan-voice-journal.md). The car is
+ * shown a call of its own, whatever call_fwd says: OK to the ATD, dialing, alerting, then active
+ * JOURNAL_ACTIVE_AFTER_MS later (the order the 12-11 car spike held for 3.5 min), with the car's
+ * SCO kept open, which the CR-V needs (no SCO = "Handset Mode", and its hang-up sends nothing).
+ * The car's mic reaches the S31 through that SCO. The car's hang-up (CHUP) ends it. All under
+ * s_car_mux. */
+#define JOURNAL_ACTIVE_AFTER_MS 2500U
+#define JOURNAL_READY_TIMEOUT_MS 30000U /* the S31's OK (the phone has the start) by then */
+#define JOURNAL_FAIL_END_MS 1500U       /* after a failure: let the S31's low beep play first */
+#define JOURNAL_MAX_MS (10U * 60U * 1000U)
+static bool s_journal;
+static bool s_journal_ready;    /* the S31 reported the phone has the start */
+static bool s_journal_shown;    /* the car's call went active */
+static uint8_t s_journal_id;
+static uint32_t s_journal_start_ms;
+static uint32_t s_journal_end_at_ms; /* 0, or end the session then (a failure) */
+static const char *s_journal_end_why;
+static char s_journal_number[BRIDGE_CALL_NUMBER_MAX + 1U];
 
 static uint32_t now_ms(void)
 {
@@ -152,6 +186,42 @@ static fake_call_state_t car_get(bool *incoming)
     }
     portEXIT_CRITICAL(&s_car_mux);
     return state;
+}
+
+static void journal_end(const char *why, bool tell_phone);
+
+static bool journal_active(void)
+{
+    portENTER_CRITICAL(&s_car_mux);
+    bool on = s_journal;
+    portEXIT_CRITICAL(&s_car_mux);
+    return on;
+}
+
+/* Forwarding or a journal shows the car a call: its SCO carries the call audio. */
+static bool car_wants_sco(void)
+{
+    if (journal_active()) {
+        return true;
+    }
+    return output_hfp_ag_call_fwd() && car_get(NULL) != FAKE_CALL_IDLE;
+}
+
+#if CONFIG_LARKBRIDGE_TEST_IMAGE
+static atomic_bool s_sco_keep;
+#endif
+/* What a phone-action dial (555-01NN) answers the car: ERROR (default, no call ever starts)
+ * or OK (test images: `fault action_reply_ok`, to see how the car shows it). */
+static atomic_bool s_action_reply_ok;
+
+static bool sco_keep(void)
+{
+#if CONFIG_LARKBRIDGE_TEST_IMAGE
+    if (atomic_load(&s_sco_keep)) {
+        return true;
+    }
+#endif
+    return car_wants_sco();
 }
 
 /* Idle or an outgoing call that is not answered yet. */
@@ -332,6 +402,7 @@ static void car_forget(void)
     if (prev != FAKE_CALL_IDLE) {
         ESP_LOGW(TAG, "CARCALL %s -> idle (car link dropped)", fake_call_state_name(prev));
     }
+    journal_end("the car's hands-free link dropped", true);
 }
 
 /* ---- Call forwarding */
@@ -406,6 +477,142 @@ static bool take_dial(uint8_t id)
     return match;
 }
 
+/* ---- Voice journal session */
+
+static void journal_send(int action, uint8_t *id_out)
+{
+    char arg[4];
+    (void)snprintf(arg, sizeof(arg), "%d", action);
+    bool sent = forward(BRIDGE_CALL_CMD_ACTION, arg, id_out);
+    if (!sent && id_out != NULL) {
+        *id_out = 0U;
+    }
+}
+
+/* Ends the session: the car's call goes idle (its SCO then closes, sco_keep() is false), and
+ * with tell_phone the S31 gets the end for the phone (the app stops recording). Any context. */
+static void journal_end(const char *why, bool tell_phone)
+{
+    portENTER_CRITICAL(&s_car_mux);
+    bool was = s_journal;
+    s_journal = false;
+    s_journal_end_at_ms = 0U;
+    uint32_t began = s_journal_start_ms;
+    portEXIT_CRITICAL(&s_car_mux);
+    if (!was) {
+        return;
+    }
+    if (car_get(NULL) != FAKE_CALL_IDLE) {
+        car_set(FAKE_CALL_IDLE, false, NULL, why);
+    }
+    if (tell_phone) {
+        journal_send(BRIDGE_ACTION_JOURNAL_END, NULL);
+    }
+    ESP_LOGI(TAG, "JOURNAL end after %lu s: %s%s", (unsigned long)((now_ms() - began) / 1000U), why,
+             tell_phone ? " (end sent to the S31)" : "");
+}
+
+/* A failure reported by the S31 (or none in time): end shortly, so its low beep reaches the car. */
+static void journal_fail_soon(const char *why)
+{
+    portENTER_CRITICAL(&s_car_mux);
+    bool on = s_journal && s_journal_end_at_ms == 0U;
+    if (on) {
+        s_journal_end_at_ms = (now_ms() + JOURNAL_FAIL_END_MS) | 1U;
+        s_journal_end_why = why;
+    }
+    portEXIT_CRITICAL(&s_car_mux);
+    if (on) {
+        ESP_LOGW(TAG, "JOURNAL failed: %s; the car's call ends in %u ms", why, JOURNAL_FAIL_END_MS);
+    }
+}
+
+/* The car dialled the journal tag. */
+static void on_car_journal(const char *number)
+{
+    esp_bd_addr_t peer;
+    if (!slc_peer(peer)) {
+        return;
+    }
+    if (journal_active() || car_get(NULL) != FAKE_CALL_IDLE) {
+        respond_dial(false, "journal: a call is already shown");
+        return;
+    }
+    portENTER_CRITICAL(&s_car_mux);
+    s_journal = true;
+    s_journal_ready = false;
+    s_journal_shown = false;
+    s_journal_id = 0U;
+    s_journal_start_ms = now_ms();
+    s_journal_end_at_ms = 0U;
+    snprintf(s_journal_number, sizeof(s_journal_number), "%s", number != NULL ? number : "");
+    portEXIT_CRITICAL(&s_car_mux);
+    respond_dial(true, "voice journal");
+    car_set(FAKE_CALL_DIALING, false, s_journal_number, "journal");
+    car_set(FAKE_CALL_ALERTING, false, s_journal_number, "journal");
+    uint8_t id = 0U;
+    journal_send(BRIDGE_ACTION_JOURNAL, &id);
+    portENTER_CRITICAL(&s_car_mux);
+    s_journal_id = id;
+    portEXIT_CRITICAL(&s_car_mux);
+    ESP_LOGI(TAG, "JOURNAL start (id=%u)%s", id, id != 0U ? "" : ": NOT sent (no S31 link)");
+    if (id == 0U) {
+        journal_fail_soon("no S31 link");
+    }
+}
+
+/* Control task: show the call active, end on a failure, a silent S31 or the time limit. */
+static void journal_tick(uint32_t now)
+{
+    portENTER_CRITICAL(&s_car_mux);
+    bool on = s_journal;
+    bool show = on && !s_journal_shown && now - s_journal_start_ms >= JOURNAL_ACTIVE_AFTER_MS &&
+                s_journal_end_at_ms == 0U;
+    if (show) {
+        s_journal_shown = true;
+    }
+    bool fail_due = on && s_journal_end_at_ms != 0U && (int32_t)(now - s_journal_end_at_ms) >= 0;
+    const char *why = s_journal_end_why;
+    bool silent = on && !s_journal_ready && now - s_journal_start_ms >= JOURNAL_READY_TIMEOUT_MS;
+    bool too_long = on && now - s_journal_start_ms >= JOURNAL_MAX_MS;
+    portEXIT_CRITICAL(&s_car_mux);
+    if (!on) {
+        return;
+    }
+    if (show) {
+        car_set(FAKE_CALL_ACTIVE, false, NULL, "journal");
+    }
+    if (fail_due) {
+        journal_end(why != NULL ? why : "failed", true);
+    } else if (silent) {
+        journal_end("no word from the S31 that the phone has it", true);
+    } else if (too_long) {
+        journal_end("time limit", true);
+    }
+}
+
+/* The S31's word on the session (CALL_RESULT for the start's id). True when it was the journal's. */
+static bool journal_on_result(const bridge_call_result_t *result)
+{
+    portENTER_CRITICAL(&s_car_mux);
+    bool mine = s_journal && s_journal_id != 0U && result->id == s_journal_id &&
+                result->kind == BRIDGE_CALL_CMD_ACTION;
+    bool ok = result->result == BRIDGE_CALL_RESULT_OK;
+    if (mine && ok) {
+        s_journal_ready = true;
+    }
+    portEXIT_CRITICAL(&s_car_mux);
+    if (!mine) {
+        return false;
+    }
+    if (ok) {
+        ESP_LOGI(TAG, "JOURNAL the phone has the start (id=%u)", result->id);
+    } else {
+        journal_fail_soon(bridge_call_result_name(result->result));
+    }
+    return true;
+}
+
 /* A car command with forwarding on. ATA, CHUP, BVRA and VTS were already
  * answered OK by the stack; the phone's state then tells the car what happened. */
 typedef enum { CAR_ATA, CAR_CHUP, CAR_DIAL, CAR_BLDN, CAR_BVRA, CAR_VTS } car_cmd_t;
@@ -455,6 +662,12 @@ void output_hfp_ag_on_call_ack(uint8_t id, uint8_t status)
     if (take_dial(id)) {
         respond_dial(false, why);
     }
+    portENTER_CRITICAL(&s_car_mux);
+    bool journal_start = s_journal && s_journal_id == id;
+    portEXIT_CRITICAL(&s_car_mux);
+    if (journal_start) {
+        journal_fail_soon(why);
+    }
 }
 
 void output_hfp_ag_on_call_result(const bridge_call_result_t *result)
@@ -466,6 +679,9 @@ void output_hfp_ag_on_call_result(const bridge_call_result_t *result)
     ESP_LOGI(TAG, "CALLFWD result id=%u %s -> %s cme=%u", result->id,
              bridge_call_cmd_name(result->kind), bridge_call_result_name(result->result),
              result->cme);
+    if (journal_on_result(result)) {
+        return;
+    }
     if (take_dial(result->id)) {
         respond_dial(ok, bridge_call_result_name(result->result));
     }
@@ -482,7 +698,16 @@ void output_hfp_ag_on_call_state(const bridge_call_state_t *state)
     fake_call_state_t shown = s_car;
     bool shown_incoming = s_car_incoming;
     bool voice_change = s_car_voice != (state->voice != 0U);
+    bool journal = s_journal;
     portEXIT_CRITICAL(&s_car_mux);
+    if (journal) {
+        /* The S31 hides the phone's journal call; a ringing call still shows and wins. */
+        if (!(output_hfp_ag_call_fwd() && state->phone != 0U && state->callsetup == 1U)) {
+            return;
+        }
+        journal_end("a phone call is ringing", true);
+        shown = car_get(&shown_incoming);
+    }
     if (!output_hfp_ag_call_fwd()) {
         return;
     }
@@ -518,6 +743,7 @@ void output_hfp_ag_on_call_state(const bridge_call_state_t *state)
 
 void output_hfp_ag_call_reset(const char *why)
 {
+    journal_end(why, false); /* the S31 link reset: no way to reach the phone now */
     portENTER_CRITICAL(&s_car_mux);
     s_phone_valid = false;
     bool dial = s_dial_pending;
@@ -528,6 +754,49 @@ void output_hfp_ag_call_reset(const char *why)
     }
     if (output_hfp_ag_call_fwd() && car_get(NULL) != FAKE_CALL_IDLE) {
         car_set(FAKE_CALL_IDLE, false, NULL, why);
+    }
+}
+
+/* Control task: open the car's SCO for a forwarded active call if the stack did
+ * not, and close one that outlived its call. A car that closes the SCO itself
+ * during the call (a "use handset" button) is left alone. */
+static void sco_tick(uint32_t now)
+{
+    esp_bd_addr_t peer;
+    bool up = atomic_load_explicit(&s_sco_up, memory_order_acquire);
+    bool active = (output_hfp_ag_call_fwd() || journal_active()) && car_get(NULL) == FAKE_CALL_ACTIVE;
+    if ((uint32_t)(now - s_role_read_ms) >= 2000U && slc_peer(peer)) {
+        s_role_read_ms = now;
+        output_bt_role_refresh(peer);
+    }
+    if (!active) {
+        s_sco_tries = 0U;
+        s_role_asks = 0U;
+        s_sco_seen = false;
+        s_sco_try_ms = now;
+    } else if (up) {
+        s_sco_seen = true;
+    } else if (!s_sco_seen && s_sco_tries < CAR_SCO_TRIES &&
+               (uint32_t)(now - s_sco_try_ms) >= (s_sco_tries == 0U ? 1000U : CAR_SCO_RETRY_MS) &&
+               slc_peer(peer)) {
+        s_sco_try_ms = now;
+        if (output_bt_role_get() == OUTPUT_BT_ROLE_PERIPHERAL && s_role_asks < 2U) {
+            /* eSCO fails while the 32UE is the car's peripheral: ask for central, open next time. */
+            s_role_asks++;
+            output_bt_role_want_central(peer);
+            ESP_LOGW(TAG, "CARCALL forwarded call without car SCO: 32UE is peripheral, central requested (%u)",
+                     (unsigned)s_role_asks);
+            return;
+        }
+        s_sco_tries++;
+        esp_err_t error = esp_hf_ag_audio_connect(peer);
+        ESP_LOGW(TAG, "CARCALL forwarded call without car SCO: open requested (%u/%u): %s",
+                 (unsigned)s_sco_tries, (unsigned)CAR_SCO_TRIES, esp_err_to_name(error));
+    }
+    if (up && !sco_keep() && (uint32_t)(now - s_sco_drop_ms) >= 2000U && slc_peer(peer)) {
+        s_sco_drop_ms = now;
+        esp_err_t error = esp_hf_ag_audio_disconnect(peer);
+        ESP_LOGI(TAG, "CARCALL car SCO with no call: close requested: %s", esp_err_to_name(error));
     }
 }
 
@@ -550,9 +819,11 @@ void output_hfp_ag_call_tick(bool link_alive)
         atomic_fetch_add(&s_fwd_failed, 1U);
         respond_dial(false, "no answer from the phone");
     }
-    if (output_hfp_ag_call_fwd() && stale && shown != FAKE_CALL_IDLE) {
+    if (output_hfp_ag_call_fwd() && stale && shown != FAKE_CALL_IDLE && !journal_active()) {
         car_set(FAKE_CALL_IDLE, false, NULL, link_alive ? "phone state stale" : "S31 link down");
     }
+    journal_tick(now);
+    sco_tick(now);
 }
 
 esp_err_t output_hfp_ag_set_call_fwd(bool on)
@@ -563,7 +834,7 @@ esp_err_t output_hfp_ag_set_call_fwd(bool on)
     }
     bool was = atomic_exchange(&s_call_fwd, on);
     ESP_LOGI(TAG, "CALLFWD call forwarding %s", on ? "on" : "off");
-    if (was && !on && car_get(NULL) != FAKE_CALL_IDLE) {
+    if (was && !on && car_get(NULL) != FAKE_CALL_IDLE && !journal_active()) {
         car_set(FAKE_CALL_IDLE, false, NULL, "call_fwd off");
     }
     return ESP_OK;
@@ -583,7 +854,6 @@ void output_hfp_ag_get_call_stats(output_hfp_ag_call_stats_t *stats)
  * call_sco_keep | call_sco_drop | call_sco_open | call_hold | call_unhold.
  * The probe's calls are refused while forwarding is on (the phone owns the state). */
 #define FAKE_CALL_NUMBER "5550100"
-static atomic_bool s_sco_keep;
 static atomic_bool s_hold_car;
 
 bool output_hfp_ag_probe_holds_car(void)
@@ -614,6 +884,15 @@ bool output_hfp_ag_test_fault(const char *kind)
         atomic_store(&s_hold_car, kind[5] == 'h');
         ESP_LOGW(TAG, "CARCALL car %s without a phone", kind[5] == 'h' ? "kept" : "released as usual");
         return true;
+    }
+    if (strcmp(kind, "action_reply_ok") == 0 || strcmp(kind, "action_reply_error") == 0) {
+        atomic_store(&s_action_reply_ok, kind[13] == 'o');
+        ESP_LOGW(TAG, "CARACTION car dials of 555-01NN will be answered %s",
+                 kind[13] == 'o' ? "OK" : "ERROR");
+        return true;
+    }
+    if (strncmp(kind, "esco_", 5U) == 0) {
+        return output_bt_role_test_esco(kind + 5);
     }
     if (strncmp(kind, "call_", 5U) != 0) {
         return false;
@@ -664,8 +943,35 @@ bool output_hfp_ag_probe_holds_car(void)
 
 /* ---- Car commands (from the HFP callback, or `call car ...` in test images). */
 
+/* A car dial of 555-01NN (a stored voice tag) is phone action NN: it goes to the S31 as an
+ * action, the car's dial is answered at once, and no call starts, whatever call_fwd says. */
+static void on_car_action(int action)
+{
+    char arg[4];
+    (void)snprintf(arg, sizeof(arg), "%d", action);
+    bool ok = atomic_load(&s_action_reply_ok);
+    respond_dial(ok, "phone action, no call");
+    bool sent = forward(BRIDGE_CALL_CMD_ACTION, arg, NULL);
+    ESP_LOGI(TAG, "CARACTION %d from a car dial: %s", action,
+             sent ? "sent to the S31" : "NOT sent (no S31 link)");
+}
+
 static void on_car_dial(const char *number, bool redial, bool memory)
 {
+    int action = redial || memory ? -1 : bridge_call_action_number(number);
+    if (action == BRIDGE_ACTION_JOURNAL) {
+        on_car_journal(number);
+        return;
+    }
+    if (action == BRIDGE_ACTION_JOURNAL_END || journal_active()) {
+        respond_dial(false, action == BRIDGE_ACTION_JOURNAL_END ? "reserved number"
+                                                                : "a journal is on");
+        return;
+    }
+    if (action >= 0) {
+        on_car_action(action);
+        return;
+    }
     if (output_hfp_ag_call_fwd()) {
         if (memory) {
             respond_dial(false, "memory dial not supported");
@@ -702,6 +1008,15 @@ static void on_car_dial(const char *number, bool redial, bool memory)
 
 static void on_car_command(car_cmd_t cmd, const char *arg, int value)
 {
+    if (journal_active()) {
+        /* The car's call is the journal: its hang-up ends it; nothing goes to the phone. */
+        if (cmd == CAR_CHUP) {
+            journal_end("the car hung up", true);
+        } else {
+            ESP_LOGI(TAG, "JOURNAL car command %d ignored", (int)cmd);
+        }
+        return;
+    }
     if (output_hfp_ag_call_fwd()) {
         forward_car_command(cmd, arg, value);
         return;
@@ -779,25 +1094,29 @@ static void hfp_ag_callback(esp_hf_cb_event_t event, esp_hf_cb_param_t *param)
             portEXIT_CRITICAL(&s_peer_mux);
             atomic_store_explicit(&s_slc_up, true, memory_order_release);
             output_bluetooth_note_hfp_peer(param->conn_stat.remote_bda, true);
+            /* Before any call: the car's call audio (eSCO) only opens with the 32UE central. */
+            output_bt_role_want_central(param->conn_stat.remote_bda);
         } else {
             atomic_store_explicit(&s_slc_up, false, memory_order_release);
             if (state == ESP_HF_CONNECTION_STATE_DISCONNECTED) {
                 output_bluetooth_note_hfp_peer(param->conn_stat.remote_bda, false);
+                output_bt_role_forget();
                 car_forget();
             }
         }
         break;
     }
     case ESP_HF_AUDIO_STATE_EVT: {
-        bool up = param->audio_stat.state == ESP_HF_AUDIO_STATE_CONNECTED ||
-                  param->audio_stat.state == ESP_HF_AUDIO_STATE_CONNECTED_MSBC;
-#if CONFIG_LARKBRIDGE_TEST_IMAGE
-        bool keep = atomic_load(&s_sco_keep);
-#else
-        bool keep = false;
-#endif
-        ESP_LOGI(TAG, "CARBTN hfp SCO state=%d (%s)", (int)param->audio_stat.state,
-                 !up ? "down" : keep ? "kept for the probe" : "dropped: no call audio relayed yet");
+        bool msbc = param->audio_stat.state == ESP_HF_AUDIO_STATE_CONNECTED_MSBC;
+        bool up = msbc || param->audio_stat.state == ESP_HF_AUDIO_STATE_CONNECTED;
+        bool keep = up && sco_keep();
+        atomic_store_explicit(&s_sco_up, up, memory_order_release);
+        ESP_LOGI(TAG, "CARBTN hfp SCO state=%d %s frame=%u (%s)", (int)param->audio_stat.state,
+                 msbc ? "mSBC" : "CVSD", (unsigned)param->audio_stat.preferred_frame_size,
+                 !up    ? "down"
+                 : keep ? "kept: call audio to the car"
+                        : "dropped: no forwarded call");
+        output_call_audio_sco(keep ? (msbc ? 16000U : 8000U) : 0U);
         if (up && !keep) {
             (void)esp_hf_ag_audio_disconnect(param->audio_stat.remote_addr);
         }
@@ -914,6 +1233,7 @@ static void hfp_ag_callback(esp_hf_cb_event_t event, esp_hf_cb_param_t *param)
 esp_err_t output_hfp_ag_init(void)
 {
     atomic_init(&s_slc_up, false);
+    atomic_init(&s_sco_up, false);
     if (s_car_lock == NULL) {
         s_car_lock = xSemaphoreCreateMutexStatic(&s_car_lock_buf);
     }
@@ -930,6 +1250,7 @@ esp_err_t output_hfp_ag_init(void)
         error = esp_hf_ag_init();
     }
     if (error == ESP_OK) {
+        (void)output_call_audio_register();
         atomic_store_explicit(&s_initialized, true, memory_order_release);
         ESP_LOGI(TAG, "HFP Audio Gateway on: cars see a phone service (call_fwd %s)",
                  output_hfp_ag_call_fwd() ? "on" : "off");

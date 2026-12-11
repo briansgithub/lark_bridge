@@ -20,6 +20,8 @@ const char *bridge_call_cmd_name(uint8_t kind)
         return "voice_off";
     case BRIDGE_CALL_CMD_DTMF:
         return "dtmf";
+    case BRIDGE_CALL_CMD_ACTION:
+        return "action";
     default:
         return "?";
     }
@@ -87,6 +89,10 @@ static bool command_valid(const bridge_call_command_t *command)
         return bridge_call_number_valid(command->arg);
     case BRIDGE_CALL_CMD_DTMF:
         return bridge_call_dtmf_valid(command->arg);
+    case BRIDGE_CALL_CMD_ACTION:
+        return command->arg[0] >= '0' && command->arg[0] <= '9' &&
+               (command->arg[1] == '\0' ||
+                (command->arg[1] >= '0' && command->arg[1] <= '9' && command->arg[2] == '\0'));
     case BRIDGE_CALL_CMD_ANSWER:
     case BRIDGE_CALL_CMD_HANGUP:
     case BRIDGE_CALL_CMD_REDIAL:
@@ -259,6 +265,26 @@ bool bridge_call_dial_allowed(const char *number, const char *allowed, bool fict
     char permitted[BRIDGE_CALL_NUMBER_MAX + 1U];
     normalize(allowed, permitted, sizeof(permitted));
     return permitted[0] != '\0' && strcmp(dialed, permitted) == 0;
+}
+
+int bridge_call_action_number(const char *number)
+{
+    if (number == NULL || bounded_length(number, BRIDGE_CALL_NUMBER_MAX) > BRIDGE_CALL_NUMBER_MAX) {
+        return -1;
+    }
+    for (size_t i = 0U; number[i] != '\0'; ++i) { /* digits, and "+" only first */
+        if (!(number[i] >= '0' && number[i] <= '9') && !(i == 0U && number[i] == '+')) {
+            return -1;
+        }
+    }
+    char digits[BRIDGE_CALL_NUMBER_MAX + 1U];
+    normalize(number, digits, sizeof(digits));
+    size_t length = strlen(digits);
+    const char *local = length == 10U ? digits + 3 : length == 7U ? digits : NULL;
+    if (local == NULL || strncmp(local, "55501", 5U) != 0) {
+        return -1;
+    }
+    return (local[5] - '0') * 10 + (local[6] - '0');
 }
 
 void bridge_call_mask(const char *number, char *out, size_t capacity)

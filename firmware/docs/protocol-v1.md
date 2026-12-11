@@ -1,11 +1,12 @@
 # Inter-board protocol v1
 
-This is the operator reference for the S31 gateway-to-output ESP32 control link. Audio never
-crosses this UART; it uses the separate I2S wires.
+This is the operator reference for the S31 gateway-to-output ESP32 control link. Music and the
+phone's call audio use the separate I2S wires. Only the car's microphone crosses this UART
+(`CALL_AUDIO`, output to S31, while the car's call link is open).
 
 ## Physical and frame format
 
-- UART: 115200 baud, 8 data bits, no parity, 1 stop bit, no flow control.
+- UART: 921600 baud (115200 before the car-mic uplink, 2026-12-07), 8 data bits, no parity, 1 stop bit, no flow control.
 - Each raw packet is COBS encoded and terminated by one `00` byte.
 - Multibyte integers are little-endian.
 - Maximum payload is 128 bytes.
@@ -37,10 +38,18 @@ through the next delimiter, after which decoding resumes.
 | `STATUS` | 5 | 41 | telemetry layout below |
 | `FAULT` | 6 | 2 | fault code u16 |
 | `ACK` | 7 | 4 | acknowledged type u8, sequence u16, status u8 |
+| `CALL_AUDIO` | 12 | 3..121 | car rate in kHz u8 (8 or 16), then up to 60 samples of 16-bit mono PCM |
 
 Roles are `S31_GATEWAY=1` and `OUTPUT=2`. Readiness bits are BT `0x01`, I2S `0x02`, UART `0x04`,
 UAC `0x08`, AEC `0x10`, peer `0x20`, and audio `0x40`. Capability definitions are authoritative in
 `firmware/common/include/bridge_link.h`.
+
+Types 8 to 11 (media metadata, call control) are described in `bridge_meta.h` and `bridge_call.h`.
+`CALL_AUDIO` carries the car's microphone during a forwarded call, output to S31, unreliable and
+never ACKed. The output sends it only to an S31 whose `HELLO` sets `CALL_AUDIO` (`1 << 13`), and
+only while the car's call link (SCO) is open: about 133 packets a second at 8 kHz. The S31 counts
+sequence gaps as lost packets and malformed payloads separately (`mic` in its status); neither is
+a link fault. Details: `firmware/common/include/bridge_carmic.h`.
 
 AVRCP state `TAP=2` is the normal wire operation. One reliable TAP becomes an adjacent local Pixel
 press/release pair on S31. Legacy `PRESSED=0` and `RELEASED=1` remain decodable, but the output

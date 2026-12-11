@@ -57,7 +57,10 @@ menu "LarkBridge output controller"
     config LARKBRIDGE_OUTPUT_UART_BAUD
         int "Control UART baud"
         range 115200 2000000
-        default 115200
+        default 921600
+        help
+            Must match the S31 (S31_LINK_UART_BAUD). 921600 since the car-mic
+            uplink (BRIDGE_MESSAGE_CALL_AUDIO, about 18 kB/s).
 
     config LARKBRIDGE_OUTPUT_HEARTBEAT_TIMEOUT_MS
         int "S31 heartbeat timeout (ms)"

@@ -7,11 +7,13 @@
 
 #include "audio_convert.h"
 #include "beep.h"
+#include "bridge_carmic.h"
 #include "bridge_ring.h"
 #include "driver/i2s_std.h"
 #include "esp_heap_caps.h"
 #include "gateway_state.h"
 #include "esp_log.h"
+#include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "s31_config.h"
@@ -64,6 +66,17 @@ static atomic_uint_fast32_t s_write_errors;
 static atomic_uint_fast32_t s_underruns;
 static atomic_uint_fast32_t s_overruns;
 static uint32_t s_uplink_consec_underruns;
+/* The car's mic (forwarded calls): link task writes, HFP uplink reads. */
+static portMUX_TYPE s_carmic_mux = portMUX_INITIALIZER_UNLOCKED;
+static bridge_carmic_t s_carmic;
+/* A USB mic (the Lark or another) transmits now: it wins over the car's mic. */
+static atomic_bool s_usb_mic_on;
+/* Only the HFP uplink callback touches the fade. */
+static bridge_mic_fade_t s_mic_fade;
+/* Mean |sample| sent to the phone over about a second (test and telemetry). */
+static atomic_uint_fast32_t s_uplink_level;
+static uint64_t s_uplink_sum;
+static uint32_t s_uplink_n;
 /* Alert beep request: duration in ms (0 = none) and pitch; consumed by the writer. */
 static atomic_uint_fast32_t s_beep_request_ms;
 static atomic_uint_fast32_t s_beep_hz;
@@ -251,6 +264,9 @@ esp_err_t s31_audio_router_init(void)
     }
     atomic_init(&s_route, BRIDGE_ROUTE_SILENCE);
     atomic_init(&s_uplink_ready, false);
+    atomic_init(&s_usb_mic_on, false);
+    bridge_carmic_init(&s_carmic);
+    bridge_mic_fade_init(&s_mic_fade, BRIDGE_MIC_USB);
     s31_stereo_resampler_reset(&s_a2dp_resampler);
     atomic_init(&s_aec_output_reset_requested, true);
     atomic_init(&s_a2dp_reset_requested, true);
@@ -554,9 +570,57 @@ size_t s31_audio_router_write_aec_output(const uint8_t *pcm, size_t length)
     return write_aligned_ring(&s_aec_output_ring, pcm, length, sizeof(int16_t));
 }
 
+static uint32_t router_now_ms(void)
+{
+    return (uint32_t)(esp_timer_get_time() / 1000);
+}
+
+bool s31_audio_router_write_car_mic(uint16_t sequence, const uint8_t *payload, size_t length)
+{
+    portENTER_CRITICAL(&s_carmic_mux);
+    bool ok = bridge_carmic_push(&s_carmic, sequence, payload, length, router_now_ms());
+    portEXIT_CRITICAL(&s_carmic_mux);
+    return ok;
+}
+
+void s31_audio_router_set_usb_mic_on(bool on)
+{
+    atomic_store_explicit(&s_usb_mic_on, on, memory_order_release);
+}
+
+void s31_audio_router_get_mic_stats(s31_mic_stats_t *stats)
+{
+    if (stats == NULL) {
+        return;
+    }
+    uint32_t now = router_now_ms();
+    portENTER_CRITICAL(&s_carmic_mux);
+    stats->car_active = bridge_carmic_active(&s_carmic, now);
+    stats->car_packets = s_carmic.packets;
+    stats->car_lost = s_carmic.lost;
+    stats->car_bad = s_carmic.bad;
+    stats->car_slips = s_carmic.slips;
+    stats->car_underruns = s_carmic.underruns;
+    stats->car_level = s_carmic.level;
+    stats->car_queued = (uint32_t)s_carmic.count;
+    bridge_carmic_take_depth(&s_carmic, &stats->car_q_min, &stats->car_q_max);
+    portEXIT_CRITICAL(&s_carmic_mux);
+    stats->usb_on = atomic_load_explicit(&s_usb_mic_on, memory_order_acquire);
+    stats->source = s_mic_fade.current;
+    stats->switches = s_mic_fade.switches;
+    stats->up_level = (uint32_t)atomic_load_explicit(&s_uplink_level, memory_order_relaxed);
+}
+
+/* The phone's call uplink: the USB mic after the AEC while it transmits, else the
+ * car's mic when the car sends it (forwarded call), with a short fade between them. */
 uint32_t s31_audio_router_fill_hfp_uplink(uint8_t *pcm, uint32_t length)
 {
-    int16_t processed[HFP_UPLINK_CHUNK_SAMPLES * 2U];
+    /* Static: the Bluetooth stack's task that calls this has a small stack, and
+     * it is the only caller. */
+    static int16_t usb[HFP_UPLINK_CHUNK_SAMPLES * 2U];
+    static int16_t car[HFP_UPLINK_CHUNK_SAMPLES * 2U];
+    static int16_t mixed[HFP_UPLINK_CHUNK_SAMPLES * 2U];
+    const int16_t *const sources[BRIDGE_MIC_SOURCES] = {usb, car};
     uint32_t rate = atomic_load_explicit(&s_hfp_rate_hz, memory_order_acquire);
     uint32_t requested_samples = length / sizeof(int16_t);
     uint32_t produced_total = 0;
@@ -570,9 +634,17 @@ uint32_t s31_audio_router_fill_hfp_uplink(uint8_t *pcm, uint32_t length)
         s_uplink_consec_underruns = 0U;
     }
 
-    /* HFP can read only the distinct processed-AEC ring. Raw LARK capture is
+    /* Sources: the processed-AEC ring and the car's mic. Raw LARK capture is
      * never an uplink source, even if readiness is set incorrectly. */
-    if (!atomic_load_explicit(&s_uplink_ready, memory_order_acquire)) {
+    bool usb_ready = atomic_load_explicit(&s_uplink_ready, memory_order_acquire);
+    portENTER_CRITICAL(&s_carmic_mux);
+    bool car_live = bridge_carmic_active(&s_carmic, router_now_ms());
+    portEXIT_CRITICAL(&s_carmic_mux);
+    /* The USB mic wins while it transmits and its AEC output flows. */
+    bool usb_wins = usb_ready && atomic_load_explicit(&s_usb_mic_on, memory_order_acquire);
+    bridge_mic_source_t target = (car_live && !usb_wins) ? BRIDGE_MIC_CAR : BRIDGE_MIC_USB;
+    if (!usb_ready && !car_live && s_mic_fade.current == BRIDGE_MIC_USB) {
+        atomic_store_explicit(&s_uplink_level, 0U, memory_order_relaxed);
         memset(pcm, 0, length);
         return length;
     }
@@ -584,29 +656,50 @@ uint32_t s31_audio_router_fill_hfp_uplink(uint8_t *pcm, uint32_t length)
         uint32_t factor = rate == 8000U ? 2U : 1U;
         size_t input_samples = (size_t)chunk_samples * factor;
         size_t input_bytes = input_samples * sizeof(int16_t);
-        size_t received = bridge_byte_ring_read(&s_aec_output_ring,
-                                                (uint8_t *)processed, input_bytes);
-        if (received != input_bytes) {
-            memset(pcm + produced_total * sizeof(int16_t), 0,
-                   (requested_samples - produced_total) * sizeof(int16_t));
-            atomic_fetch_add_explicit(&s_underruns, 1U, memory_order_relaxed);
-            if (++s_uplink_consec_underruns >= 8U) {
+        if (usb_ready) {
+            size_t received = bridge_byte_ring_read(&s_aec_output_ring, (uint8_t *)usb, input_bytes);
+            if (received != input_bytes) {
+                /* Silence for the rest of this request, as before the car mic. */
+                usb_ready = false;
+                atomic_fetch_add_explicit(&s_underruns, 1U, memory_order_relaxed);
+                if (++s_uplink_consec_underruns >= 8U) {
+                    s_uplink_consec_underruns = 0U;
+                    atomic_store_explicit(&s_uplink_ready, false, memory_order_release);
+                    request_aec_reset();
+                }
+            } else {
                 s_uplink_consec_underruns = 0U;
-                atomic_store_explicit(&s_uplink_ready, false, memory_order_release);
-                request_aec_reset();
             }
-            return length;
         }
-        s_uplink_consec_underruns = 0U;
+        if (!usb_ready) {
+            memset(usb, 0, input_bytes);
+        }
+        if (car_live) {
+            portENTER_CRITICAL(&s_carmic_mux);
+            (void)bridge_carmic_read(&s_carmic, car, input_samples);
+            portEXIT_CRITICAL(&s_carmic_mux);
+        } else {
+            memset(car, 0, input_bytes);
+        }
+        bridge_mic_fade_run(&s_mic_fade, target, sources, mixed, input_samples);
         int16_t *destination = (int16_t *)(pcm + produced_total * sizeof(int16_t));
         for (uint32_t index = 0U; index < chunk_samples; ++index) {
             if (factor == 1U) {
-                destination[index] = processed[index];
+                destination[index] = mixed[index];
             } else {
-                destination[index] = (int16_t)(((int32_t)processed[index * 2U] +
-                                                processed[index * 2U + 1U]) /
+                destination[index] = (int16_t)(((int32_t)mixed[index * 2U] +
+                                                mixed[index * 2U + 1U]) /
                                                2);
             }
+            int32_t value = destination[index];
+            s_uplink_sum += (uint64_t)(value < 0 ? -value : value);
+        }
+        s_uplink_n += chunk_samples;
+        if (s_uplink_n >= rate) {
+            atomic_store_explicit(&s_uplink_level, (uint32_t)(s_uplink_sum / s_uplink_n),
+                                  memory_order_relaxed);
+            s_uplink_sum = 0U;
+            s_uplink_n = 0U;
         }
         produced_total += chunk_samples;
     }

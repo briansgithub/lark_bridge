@@ -12,5 +12,7 @@ idf_component_register(
         "src/bridge_tap.c"
         "src/bridge_meta.c"
         "src/bridge_call.c"
+        "src/bridge_sco.c"
+        "src/bridge_carmic.c"
     INCLUDE_DIRS "include"
 )

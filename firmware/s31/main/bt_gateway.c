@@ -1,6 +1,7 @@
 #include "bt_gateway.h"
 
 #include <stdatomic.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -30,9 +31,82 @@
 #include "s31_peer_store.h"
 #include "reconnect_timer.h"
 #include "s31_config.h"
+#include "hfp_sco_fix.h"
 
 static const char *TAG = "s31_bt";
 static atomic_bool s_hfp_audio_connected;
+/* HFP SCO data path since boot: packets from the phone, uplink requests from the
+ * stack, and the last length of each (an uplink length of 0 means the stack
+ * never asks us for audio). */
+/* Phone links lost to an LMP response timeout (0x22): the controller stalled in a link
+ * negotiation (seen at in-band ring and call end) and no AT command got through for 30 s. */
+static atomic_uint s_lmp_timeouts;
+/* Set by a 0x22 drop, taken by the reconnect worker: restart the S31 instead of reconnecting.
+ * Bluedroid's state from the frozen link can outlive the drop (bench 2026-12-09 14:12: the
+ * hands-free audio state stayed "shutting", the phone's next two calls never opened call audio
+ * on the S31, then AT timeouts). */
+static atomic_bool s_lmp_drop_restart;
+static atomic_bool s_lmp_drop_playing; /* the phone's play status as the link dropped */
+/* Whether a call (or call setup) was on as the link dropped: the hands-free link goes down with
+ * it and clears s_call_present/s_call_setup before the restart decides (bench 2026-12-10 03:22:
+ * a 0x22 during an outgoing call's ringing; the restart planned no Play and the music stayed
+ * off after the call). */
+static atomic_bool s_lmp_drop_call;
+/* When the phone's call or call setup last began (HFP callbacks), so "music before the call"
+ * does not depend on the worker's tick seeing the call start. */
+static _Atomic uint32_t s_call_began_ms;
+/* A2DP opens in a row that reached the media config and then failed (a2dp_callback), and
+ * whether the open in progress reached it. Reset when A2DP connects. */
+static atomic_uint s_a2dp_open_fails;
+static atomic_bool s_a2dp_open_cfg;
+/* Restarts for those failures in a row (carried across them in .noinit); reconnect worker. */
+static uint32_t s_a2dp_fail_restarts;
+/* Frozen-link watch (frozen_link_check): AT responses from the phone, when the last call
+ * ended while its call audio was open (0 = nothing to watch), a call command the phone
+ * never answered, and the stack resets it made. */
+static atomic_uint s_at_responses;
+static atomic_uint s_call_end_ms;
+static atomic_bool s_at_unanswered;
+static atomic_uint s_frozen_resets;
+/* A frozen link is cleared by restarting the S31 (frozen_link_restart): Bluedroid's own stack
+ * recycle needs the controller to answer and asserted in fixed_pkt_queue_enqueue when it did
+ * not (car 2026-12-09 02:41). .noinit RAM carries the restart count and "music was playing"
+ * across the software reset; a power cycle starts clean. */
+#define S31_FROZEN_PERSIST_MAGIC 0x4C42465AU /* "LBFZ" */
+typedef struct {
+    uint32_t magic;
+    uint32_t restarts;
+    uint32_t resume;
+    uint32_t a2dp_fail_restarts;
+    uint32_t check;
+} s31_frozen_persist_t;
+static __NOINIT_ATTR s31_frozen_persist_t s_frozen_persist;
+/* What a frozen-link restart resumes (s31_frozen_persist_t.resume). */
+enum {
+    FROZEN_RESUME_NONE = 1U,       /* music was not playing */
+    FROZEN_RESUME_PLAY = 2U,       /* press Play once the phone is back */
+    FROZEN_RESUME_AFTER_CALL = 3U, /* a call was on: press Play once it is over */
+};
+/* Music to resume after a frozen-link restart: set at boot, then the reconnect worker's. */
+static bool s_resume_armed;
+static bool s_resume_after_call;
+static bool s_resume_wait_logged;
+static uint32_t s_resume_armed_ms;
+static uint32_t s_resume_ready_ms;
+static uint32_t s_resume_presses;
+static uint32_t s_resume_pressed_ms;
+#if CONFIG_LARKBRIDGE_TEST_IMAGE
+static atomic_bool s_test_probe_deaf; /* `fault frozen_link`: ignore the phone's answer once */
+/* `fault frozen_calls`: from now until the restart, call commands never reach the phone and
+ * its answers to the check are ignored, as on a link frozen at a ring. */
+static atomic_bool s_test_frozen_calls;
+static atomic_bool s_test_a2dp_fail; /* a2dp_open_fail: treat A2DP as down for the check */
+#endif
+static atomic_uint s_sco_in_n;
+static atomic_uint s_sco_in_len;
+static atomic_uint s_sco_out_n;
+static atomic_uint s_sco_out_len;
+static atomic_bool s_sco_fix_asked; /* per SCO link: uplink size fix requested */
 #if CONFIG_LARKBRIDGE_TEST_IMAGE
 /* Phase 0 probe: keep HFP down (refuse phone-initiated SLCs) to watch Android. */
 static atomic_bool s_test_hfp_hold;
@@ -67,6 +141,14 @@ static bool s_upstream_bda_valid;
  * link_task, under s_meta_mux. Metadata commands use their own 4-bit labels. */
 static portMUX_TYPE s_meta_mux = portMUX_INITIALIZER_UNLOCKED;
 static s31_meta_cache_t s_meta;
+
+static bool meta_phone_playing(void)
+{
+    portENTER_CRITICAL(&s_meta_mux);
+    bool playing = s_meta.have_play_status && s_meta.play_status == ESP_AVRC_PLAYBACK_PLAYING;
+    portEXIT_CRITICAL(&s_meta_mux);
+    return playing;
+}
 static uint8_t s_meta_label;
 static atomic_bool s_meta_active;
 #define S31_META_ATTR_MASK                                                                    \
@@ -125,6 +207,56 @@ static void disconn_tracker_restore(void)
                  (int)reason, (unsigned int)saved.strike_count,
                  (unsigned int)S31_BT_INTENTIONAL_DISCONN_LIMIT, (unsigned int)saved.suppressed);
     }
+}
+
+static uint32_t frozen_persist_check(const s31_frozen_persist_t *p)
+{
+    return ~(p->magic ^ (p->restarts * 0x9E3779B1U) ^ (p->resume << 20) ^
+             (p->a2dp_fail_restarts << 26));
+}
+
+/* Boot: after a frozen-link restart, keep its count and arm the music resume. */
+static void frozen_restart_restore(void)
+{
+    s31_frozen_persist_t saved = s_frozen_persist;
+    bool valid = esp_reset_reason() == ESP_RST_SW && saved.magic == S31_FROZEN_PERSIST_MAGIC &&
+                 saved.check == frozen_persist_check(&saved) &&
+                 saved.resume <= FROZEN_RESUME_AFTER_CALL;
+    uint32_t restarts = valid ? saved.restarts : 0U;
+    atomic_store_explicit(&s_frozen_resets, restarts, memory_order_relaxed);
+    s_a2dp_fail_restarts = valid ? saved.a2dp_fail_restarts : 0U;
+    if (valid && saved.resume != 0U) {
+        s_resume_armed = saved.resume == FROZEN_RESUME_PLAY ||
+                         saved.resume == FROZEN_RESUME_AFTER_CALL;
+        s_resume_after_call = saved.resume == FROZEN_RESUME_AFTER_CALL;
+        s_resume_wait_logged = false;
+        s_resume_armed_ms = 0U; /* the window counts from boot */
+        s_resume_ready_ms = 0U;
+        ESP_LOGW(TAG, "PHONELINK restarted for a frozen link (%u since power-on)%s",
+                 (unsigned)restarts,
+                 s_resume_after_call ? "; Play follows once the call is over"
+                 : s_resume_armed    ? "; Play follows once the phone is back"
+                                     : "");
+    }
+    s_frozen_persist.magic = S31_FROZEN_PERSIST_MAGIC;
+    s_frozen_persist.restarts = restarts;
+    s_frozen_persist.resume = 0U;
+    s_frozen_persist.a2dp_fail_restarts = s_a2dp_fail_restarts;
+    s_frozen_persist.check = frozen_persist_check(&s_frozen_persist);
+}
+
+/* Reconnect worker: the controller no longer answers, so restart the S31 (HCI_Reset through
+ * Bluedroid would need it to answer). The phone reconnects about 10 s later. */
+static void frozen_link_restart(uint32_t resume)
+{
+    s_frozen_persist.magic = S31_FROZEN_PERSIST_MAGIC;
+    s_frozen_persist.restarts = atomic_load_explicit(&s_frozen_resets, memory_order_relaxed);
+    s_frozen_persist.resume = resume;
+    s_frozen_persist.a2dp_fail_restarts = s_a2dp_fail_restarts;
+    s_frozen_persist.check = frozen_persist_check(&s_frozen_persist);
+    ESP_LOGW(TAG, "PHONELINK restarting the S31 to clear the frozen link");
+    vTaskDelay(pdMS_TO_TICKS(100U)); /* let the log drain */
+    esp_restart();
 }
 
 static bool address_matches(const uint8_t first[ESP_BD_ADDR_LEN],
@@ -262,6 +394,17 @@ static void disconn_on_acl_down(const uint8_t address[ESP_BD_ADDR_LEN], esp_bt_s
                  hci, strikes, (unsigned int)S31_BT_INTENTIONAL_DISCONN_LIMIT);
         break;
     default:
+        if (hci == 0x22U) {
+            atomic_fetch_add_explicit(&s_lmp_timeouts, 1U, memory_order_relaxed);
+            ESP_LOGW(TAG, "PHONELINK frozen: link negotiation timed out (0x22), the phone link "
+                          "carried nothing for 30 s (%u since boot)",
+                     atomic_load_explicit(&s_lmp_timeouts, memory_order_relaxed));
+            /* AVRCP clears the play status just after this, so take it now. */
+            atomic_store_explicit(&s_lmp_drop_playing, meta_phone_playing(), memory_order_relaxed);
+            atomic_store_explicit(&s_lmp_drop_call, s_call_present || s_call_setup,
+                                  memory_order_relaxed);
+            atomic_store_explicit(&s_lmp_drop_restart, true, memory_order_release);
+        }
         ESP_LOGI(TAG, "phone ACL down reason=0x%02x (not an intentional-disconnect strike)", hci);
         break;
     }
@@ -315,8 +458,10 @@ bool s31_bt_avrcp_command_supported(uint8_t command)
 /* ---- Call control: car call buttons forwarded from the output board ----
  * The phone's call indicators are mirrored into s_call_state (sent to the
  * output as CALL_STATE), and one command at a time waits for the phone's
- * AT response (sent back as CALL_RESULT). See bridge_call.h. */
-#define CALL_RESPONSE_TIMEOUT_MS 5000U
+ * AT response (sent back as CALL_RESULT). See bridge_call.h. The 9 Pro answered 49 of 49
+ * commands within 0.49 s (median 0.13 s; logs 2026-12-08..10); no answer in 2.5 s is a frozen
+ * link (frozen_link_check), and the wheel's ring freeze restarts that much sooner (was 5 s). */
+#define CALL_RESPONSE_TIMEOUT_MS 2500U
 static portMUX_TYPE s_call_mux = portMUX_INITIALIZER_UNLOCKED;
 static bridge_call_state_t s_call_state;
 static uint32_t s_call_state_gen = 1U;
@@ -453,10 +598,252 @@ static void call_at_response(esp_hf_at_response_code_t code, esp_hf_cme_err_t cm
     }
 }
 
+/* Phone actions (car voice tag 555-01NN -> the 32UE -> here). Android hands both AT commands
+ * to apps: AT+XAPL=LB-ACTION-NN,0 as VENDOR_SPECIFIC_HEADSET_EVENT (category companyid.76,
+ * which Tasker's Intent Received cannot match), and AT+IPHONEACCEV level as
+ * BATTERY_LEVEL_CHANGED (Tasker can). A level repeated unchanged is not broadcast, so actions
+ * 0..8 send their level and, S31_ACTION_REST_MS later, the rest level 9. The journal's start
+ * and end (actions 0 and 1) send the XAPL only: level 0 would show a flat bridge battery, and
+ * level 1 is an old Tasker battery-level command.
+ *
+ * The phone's HFP may be down (Lark off, no call forwarding): the action then waits up to
+ * S31_ACTION_WAIT_MS while presence brings HFP up for it, and HFP stays wanted
+ * S31_ACTION_HOLD_MS after the send. The phone's answer to the XAPL plays a tone on the car
+ * output (best effort: heard only while the car plays Bluetooth audio). */
+#define S31_ACTION_LEVELS 9U  /* actions 0..8 have a battery level; 9 is the rest level */
+#define S31_ACTION_REST_LEVEL 9U
+#define S31_ACTION_REST_MS 1500U
+#define S31_ACTION_WAIT_MS 20000U
+#define S31_ACTION_HOLD_MS 6000U
+static _Atomic uint32_t s_action_rest_ms;     /* 0: no rest level due */
+static _Atomic uint32_t s_action_pending;     /* 0: none, else action + 1 */
+static _Atomic uint32_t s_action_deadline_ms; /* while pending */
+static _Atomic uint32_t s_action_hfp_until_ms; /* 0: no HFP hold */
+static atomic_bool s_action_await_reply;      /* the next AT answer is the XAPL's */
+static _Atomic uint32_t s_action_last;        /* the action that XAPL carried */
+
+/* Voice journal (BRIDGE_ACTION_JOURNAL, docs/plan-voice-journal.md): while a session is on, the
+ * phone's HFP stays up; the LarkBridge app opens its audio link (a self-managed call) and records
+ * the uplink. Android reports that call to this HF like any outgoing call (7a, Android 17:
+ * callsetup 2, 3, call 1), so the call state sent to the output hides it during the session and
+ * S31_JOURNAL_MASK_TAIL_MS after. Failures go to the output as CALL_RESULT for the start's id. */
+#define S31_JOURNAL_SCO_WAIT_MS 15000U  /* phone's OK to the start -> its audio link up */
+#define S31_JOURNAL_MASK_TAIL_MS 10000U /* the phone's journal call can outlast the session */
+static atomic_bool s_journal;            /* a session is on */
+static atomic_bool s_journal_live;       /* the phone answered the start */
+static atomic_bool s_journal_sco;        /* the phone's audio link came up in this session */
+static _Atomic uint32_t s_journal_id;    /* the output's command id of the start */
+static _Atomic uint32_t s_journal_sco_deadline_ms;
+static _Atomic uint32_t s_journal_end_ms; /* 0, or when the last session ended */
+/* The speak-now beep waits until the car's call audio is open: the output shows the car the call
+ * active 2.5 s after its dial. With the phone's HFP already up (Lark on) the phone's link opened
+ * 1 s after the dial and the beep was lost (car, 12-11). */
+#define S31_JOURNAL_BEEP_AFTER_MS 4000U
+static _Atomic uint32_t s_journal_start_ms;
+static _Atomic uint32_t s_journal_beep_at_ms; /* 0, or when the speak-now beep is due */
+
+static bool phone_slc_up(void)
+{
+    return atomic_load_explicit(&s_hfp_service_state, memory_order_acquire) ==
+           ESP_HF_CLIENT_CONNECTION_STATE_SLC_CONNECTED;
+}
+
+static void phone_action_tone(bool ok)
+{
+    s31_audio_router_beep(ok ? S31_ACTION_OK_BEEP_HZ : S31_ACTION_FAIL_BEEP_HZ,
+                          ok ? S31_ACTION_OK_BEEP_MS : S31_ACTION_FAIL_BEEP_MS);
+}
+
+/* Whether an action also goes out as a battery level (see above). */
+static bool phone_action_has_level(unsigned action)
+{
+    return action < S31_ACTION_LEVELS && action != BRIDGE_ACTION_JOURNAL &&
+           action != BRIDGE_ACTION_JOURNAL_END;
+}
+
+static void phone_action_send(unsigned action)
+{
+    char text[24];
+    /* esp_hf_client_send_xapl() rejects anything but exactly
+     * ESP_BT_HF_AT_SEND_XAPL_LEN (14) characters: "LB-ACTION-0001". */
+    (void)snprintf(text, sizeof(text), "LB-ACTION-%04u", action % 10000U);
+    uint32_t sent_ms = now_ms();
+    atomic_store_explicit(&s_action_last, action, memory_order_release);
+    atomic_store_explicit(&s_action_await_reply, true, memory_order_release);
+    esp_err_t result = esp_hf_client_send_xapl(text, 0U);
+    bool level = phone_action_has_level(action);
+    if (result == ESP_OK && level) {
+        result = esp_hf_client_send_iphoneaccev(action, false);
+        atomic_store_explicit(&s_action_rest_ms, (sent_ms + S31_ACTION_REST_MS) | 1U,
+                              memory_order_release);
+    }
+    atomic_store_explicit(&s_action_hfp_until_ms,
+                          (sent_ms + S31_ACTION_REST_MS + S31_ACTION_HOLD_MS) | 1U,
+                          memory_order_release);
+    ESP_LOGI(TAG, "PHONEACTION %u: AT+XAPL=%s%s: %s", action, text,
+             level ? " + battery level" : " (no battery level)",
+             esp_err_to_name(result));
+    if (result != ESP_OK) {
+        atomic_store_explicit(&s_action_await_reply, false, memory_order_release);
+        phone_action_tone(false);
+    }
+}
+
+/* Tells the output how the journal session stands (CALL_RESULT for the start's id). */
+static void journal_result(uint8_t code, const char *why)
+{
+    uint8_t id = (uint8_t)atomic_load_explicit(&s_journal_id, memory_order_acquire);
+    portENTER_CRITICAL(&s_call_mux);
+    s_call_result.id = id;
+    s_call_result.kind = BRIDGE_CALL_CMD_ACTION;
+    s_call_result.result = code;
+    s_call_result.cme = 0U;
+    s_call_result_ready = true;
+    portEXIT_CRITICAL(&s_call_mux);
+    ESP_LOGI(TAG, "JOURNAL id=%u -> output: %s (%s)", id, bridge_call_result_name(code), why);
+}
+
+/* Ends the phone's side without waiting on AT: closes the journal call's audio link from here.
+ * While that link is open as plain CVSD SCO the phone answers no AT (7a bench 12-11: the end's
+ * XAPL timed out and the ACL died a minute later), so the XAPL alone cannot end the session.
+ * The app ends its call when the link drops; the XAPL that was queued then drains. */
+static void journal_close_audio(const char *why)
+{
+    esp_bd_addr_t peer;
+    if (!atomic_load_explicit(&s_hfp_audio_connected, memory_order_acquire) || !upstream_snapshot(peer)) {
+        return;
+    }
+    ESP_LOGI(TAG, "JOURNAL closing the phone's audio link (%s): %s", why,
+             esp_err_to_name(esp_hf_client_disconnect_audio(peer)));
+}
+
+/* The session failed on this side: the output ends the car's call when it gets the result.
+ * tell_phone: send the phone the end too, so the app ends its call. */
+static void journal_fail(uint8_t code, const char *why, bool tell_phone)
+{
+    if (!atomic_exchange_explicit(&s_journal, false, memory_order_acq_rel)) {
+        return;
+    }
+    atomic_store_explicit(&s_journal_end_ms, now_ms() | 1U, memory_order_release);
+    ESP_LOGW(TAG, "JOURNAL failed: %s", why);
+    journal_result(code, why);
+    phone_action_tone(false);
+    if (tell_phone && phone_slc_up()) {
+        phone_action_send(BRIDGE_ACTION_JOURNAL_END);
+    }
+    journal_close_audio("failed");
+}
+
+static bool journal_masks_calls(uint32_t current_ms)
+{
+    if (atomic_load_explicit(&s_journal, memory_order_acquire)) {
+        return true;
+    }
+    uint32_t ended = atomic_load_explicit(&s_journal_end_ms, memory_order_acquire);
+    return ended != 0U && current_ms - ended < S31_JOURNAL_MASK_TAIL_MS;
+}
+
+/* An action from the 32UE: sent now, or held until the phone's HFP is up. */
+static esp_err_t phone_action_request(const bridge_call_command_t *command)
+{
+    unsigned action = (unsigned)strtoul(command->arg, NULL, 10);
+    if (action == BRIDGE_ACTION_JOURNAL) {
+        atomic_store_explicit(&s_journal_live, false, memory_order_release);
+        atomic_store_explicit(&s_journal_sco, false, memory_order_release);
+        atomic_store_explicit(&s_journal_id, command->id, memory_order_release);
+        atomic_store_explicit(&s_journal_end_ms, 0U, memory_order_release);
+        atomic_store_explicit(&s_journal_beep_at_ms, 0U, memory_order_release);
+        atomic_store_explicit(&s_journal_start_ms, now_ms(), memory_order_release);
+        atomic_store_explicit(&s_journal, true, memory_order_release);
+        ESP_LOGI(TAG, "JOURNAL start (id=%u)", command->id);
+    } else if (action == BRIDGE_ACTION_JOURNAL_END) {
+        bool was = atomic_exchange_explicit(&s_journal, false, memory_order_acq_rel);
+        atomic_store_explicit(&s_journal_end_ms, now_ms() | 1U, memory_order_release);
+        uint32_t expected = BRIDGE_ACTION_JOURNAL + 1U;
+        bool unsent = atomic_compare_exchange_strong(&s_action_pending, &expected, 0U);
+        ESP_LOGI(TAG, "JOURNAL end from the car (id=%u)%s%s", command->id,
+                 was ? "" : " (no session here)", unsent ? ": the start never reached the phone" : "");
+        if (unsent || !phone_slc_up()) {
+            return ESP_OK; /* nothing on the phone to end */
+        }
+        phone_action_send(action);
+        journal_close_audio("the car ended the session");
+        return ESP_OK;
+    }
+    if (phone_slc_up()) {
+        phone_action_send(action);
+        return ESP_OK;
+    }
+    atomic_store_explicit(&s_action_deadline_ms, (now_ms() + S31_ACTION_WAIT_MS) | 1U,
+                          memory_order_release);
+    atomic_store_explicit(&s_action_pending, action + 1U, memory_order_release);
+    ESP_LOGI(TAG, "PHONEACTION %u (id=%u) waits for the phone's hands-free link", action,
+             command->id);
+    return ESP_OK;
+}
+
+/* Presence: keep (or bring up) the phone's HFP for a waiting or just-sent action. */
+bool s31_bt_phone_action_wants_hfp(void)
+{
+    if (atomic_load_explicit(&s_action_pending, memory_order_acquire) != 0U ||
+        atomic_load_explicit(&s_journal, memory_order_acquire)) {
+        return true;
+    }
+    uint32_t until = atomic_load_explicit(&s_action_hfp_until_ms, memory_order_acquire);
+    return until != 0U && (int32_t)(now_ms() - until) < 0;
+}
+
+/* Worker tick: send a waiting action once HFP is up (or give up), then the rest level. */
+static void phone_action_tick(uint32_t current_ms)
+{
+    uint32_t beep_at = atomic_load_explicit(&s_journal_beep_at_ms, memory_order_acquire);
+    if (beep_at != 0U && (int32_t)(current_ms - beep_at) >= 0) {
+        atomic_store_explicit(&s_journal_beep_at_ms, 0U, memory_order_release);
+        if (atomic_load_explicit(&s_journal, memory_order_acquire)) {
+            s31_audio_router_beep(S31_JOURNAL_GO_BEEP_HZ, S31_JOURNAL_GO_BEEP_MS);
+            ESP_LOGI(TAG, "JOURNAL speak-now beep");
+        }
+    }
+    uint32_t pending = atomic_load_explicit(&s_action_pending, memory_order_acquire);
+    if (pending != 0U) {
+        if (phone_slc_up()) {
+            atomic_store_explicit(&s_action_pending, 0U, memory_order_release);
+            phone_action_send(pending - 1U);
+        } else if ((int32_t)(current_ms -
+                             atomic_load_explicit(&s_action_deadline_ms, memory_order_acquire)) >= 0) {
+            atomic_store_explicit(&s_action_pending, 0U, memory_order_release);
+            ESP_LOGW(TAG, "PHONEACTION %u dropped: no phone hands-free link in %u s", pending - 1U,
+                     S31_ACTION_WAIT_MS / 1000U);
+            if (pending - 1U == BRIDGE_ACTION_JOURNAL) {
+                journal_fail(BRIDGE_CALL_RESULT_NO_PHONE, "no phone hands-free link", false);
+            } else {
+                phone_action_tone(false);
+            }
+        }
+    }
+    if (atomic_load_explicit(&s_journal, memory_order_acquire) &&
+        atomic_load_explicit(&s_journal_live, memory_order_acquire) &&
+        !atomic_load_explicit(&s_journal_sco, memory_order_acquire) &&
+        (int32_t)(current_ms - atomic_load_explicit(&s_journal_sco_deadline_ms,
+                                                    memory_order_acquire)) >= 0) {
+        journal_fail(BRIDGE_CALL_RESULT_TIMEOUT, "the phone opened no audio link", true);
+    }
+    uint32_t due = atomic_load_explicit(&s_action_rest_ms, memory_order_acquire);
+    if (due == 0U || (int32_t)(current_ms - due) < 0) {
+        return;
+    }
+    atomic_store_explicit(&s_action_rest_ms, 0U, memory_order_release);
+    esp_err_t result = esp_hf_client_send_iphoneaccev(S31_ACTION_REST_LEVEL, false);
+    ESP_LOGI(TAG, "PHONEACTION rest level %u: %s", S31_ACTION_REST_LEVEL, esp_err_to_name(result));
+}
+
 esp_err_t s31_bt_call_command(const bridge_call_command_t *command)
 {
     if (command == NULL) {
         return ESP_ERR_INVALID_ARG;
+    }
+    if (command->kind == BRIDGE_CALL_CMD_ACTION) {
+        return phone_action_request(command); /* no call: not a pending call command */
     }
     char masked[32] = "";
     if (command->kind == BRIDGE_CALL_CMD_DIAL) {
@@ -486,30 +873,39 @@ esp_err_t s31_bt_call_command(const bridge_call_command_t *command)
     }
 #endif
     esp_err_t result;
-    switch (command->kind) {
-    case BRIDGE_CALL_CMD_ANSWER:
-        result = esp_hf_client_answer_call();
-        break;
-    case BRIDGE_CALL_CMD_HANGUP:
-        result = esp_hf_client_reject_call();
-        break;
-    case BRIDGE_CALL_CMD_DIAL:
-        result = esp_hf_client_dial(command->arg);
-        break;
-    case BRIDGE_CALL_CMD_REDIAL:
-        result = esp_hf_client_dial(NULL);
-        break;
-    case BRIDGE_CALL_CMD_VOICE_ON:
-        result = esp_hf_client_start_voice_recognition();
-        break;
-    case BRIDGE_CALL_CMD_VOICE_OFF:
-        result = esp_hf_client_stop_voice_recognition();
-        break;
-    case BRIDGE_CALL_CMD_DTMF:
-        result = esp_hf_client_send_dtmf(command->arg[0]);
-        break;
-    default:
-        return ESP_ERR_INVALID_ARG;
+#if CONFIG_LARKBRIDGE_TEST_IMAGE
+    bool swallowed = atomic_load_explicit(&s_test_frozen_calls, memory_order_acquire);
+#else
+    const bool swallowed = false;
+#endif
+    if (swallowed) {
+        result = ESP_OK; /* TEST: as on a frozen link, nothing reaches the phone or answers */
+    } else {
+        switch (command->kind) {
+        case BRIDGE_CALL_CMD_ANSWER:
+            result = esp_hf_client_answer_call();
+            break;
+        case BRIDGE_CALL_CMD_HANGUP:
+            result = esp_hf_client_reject_call();
+            break;
+        case BRIDGE_CALL_CMD_DIAL:
+            result = esp_hf_client_dial(command->arg);
+            break;
+        case BRIDGE_CALL_CMD_REDIAL:
+            result = esp_hf_client_dial(NULL);
+            break;
+        case BRIDGE_CALL_CMD_VOICE_ON:
+            result = esp_hf_client_start_voice_recognition();
+            break;
+        case BRIDGE_CALL_CMD_VOICE_OFF:
+            result = esp_hf_client_stop_voice_recognition();
+            break;
+        case BRIDGE_CALL_CMD_DTMF:
+            result = esp_hf_client_send_dtmf(command->arg[0]);
+            break;
+        default:
+            return ESP_ERR_INVALID_ARG;
+        }
     }
     if (result == ESP_OK) {
         atomic_fetch_add(&s_call_commands, 1U);
@@ -525,8 +921,10 @@ esp_err_t s31_bt_call_command(const bridge_call_command_t *command)
     } else {
         atomic_fetch_add(&s_call_failures, 1U);
     }
-    ESP_LOGI(TAG, "PHONECMD id=%u %s %s -> sent to phone: %s", command->id,
-             bridge_call_cmd_name(command->kind), masked, esp_err_to_name(result));
+    ESP_LOGI(TAG, "PHONECMD id=%u %s %s -> %s: %s", command->id,
+             bridge_call_cmd_name(command->kind), masked,
+             swallowed ? "TEST: swallowed (frozen phone link)" : "sent to phone",
+             esp_err_to_name(result));
     return result == ESP_OK ? ESP_OK : ESP_FAIL;
 }
 
@@ -538,6 +936,29 @@ uint32_t s31_bt_call_state(bridge_call_state_t *state)
     }
     uint32_t gen = s_call_state_gen;
     portEXIT_CRITICAL(&s_call_mux);
+    return gen;
+}
+
+uint32_t s31_bt_call_state_for_output(bridge_call_state_t *state)
+{
+    bridge_call_state_t raw;
+    uint32_t gen = s31_bt_call_state(&raw);
+    bool masked = journal_masks_calls(now_ms());
+    if (masked) {
+        bool ringing = raw.callsetup == 1U;
+        raw.call = 0U;
+        raw.held = 0U;
+        raw.callsetup = ringing ? 1U : 0U;
+        if (!ringing) {
+            raw.number[0] = '\0';
+        }
+        gen = (gen << 1U) | 1U; /* a new generation when the mask starts or ends */
+    } else {
+        gen <<= 1U;
+    }
+    if (state != NULL) {
+        *state = raw;
+    }
     return gen;
 }
 
@@ -557,6 +978,10 @@ bool s31_bt_call_take_result(bridge_call_result_t *result)
     portEXIT_CRITICAL(&s_call_mux);
     if (timed_out) {
         atomic_fetch_add(&s_call_failures, 1U);
+        if (atomic_load_explicit(&s_hfp_service_state, memory_order_acquire) ==
+            ESP_HF_CLIENT_CONNECTION_STATE_SLC_CONNECTED) {
+            atomic_store_explicit(&s_at_unanswered, true, memory_order_release);
+        }
         ESP_LOGW(TAG, "PHONECMD: no AT response from the phone in %u ms",
                  (unsigned)CALL_RESPONSE_TIMEOUT_MS);
     }
@@ -664,6 +1089,8 @@ static void update_call_route(void)
 
 static void hfp_incoming_data_callback(const uint8_t *data, uint32_t length)
 {
+    atomic_fetch_add_explicit(&s_sco_in_n, 1U, memory_order_relaxed);
+    atomic_store_explicit(&s_sco_in_len, length, memory_order_relaxed);
     s31_audio_router_write_hfp_downlink(data, length);
     /* Incoming SCO packets are the exact link cadence and continue even when
      * the LARK is absent. Always request a matching uplink packet; the router
@@ -675,6 +1102,15 @@ static void hfp_incoming_data_callback(const uint8_t *data, uint32_t length)
 
 static uint32_t hfp_outgoing_data_callback(uint8_t *data, uint32_t length)
 {
+    atomic_fetch_add_explicit(&s_sco_out_n, 1U, memory_order_relaxed);
+    atomic_store_explicit(&s_sco_out_len, length, memory_order_relaxed);
+    if (length == 0U && !atomic_exchange_explicit(&s_sco_fix_asked, true, memory_order_acq_rel)) {
+        /* A plain SCO link: the stack does not know the uplink packet size. Use
+         * the size of the phone's packets (HV3 CVSD: 60 bytes of PCM). */
+        uint32_t in_len = atomic_load_explicit(&s_sco_in_len, memory_order_relaxed);
+        s31_hfp_sco_fix_cvsd(in_len != 0U ? in_len : 60U);
+        return 0U;
+    }
     return s31_audio_router_fill_hfp_uplink(data, length);
 }
 
@@ -711,6 +1147,11 @@ static void hfp_callback(esp_hf_client_cb_event_t event, esp_hf_client_cb_param_
             s_call_setup = false;
             update_call_route();
             call_state_phone_link(false);
+            if (atomic_load_explicit(&s_journal, memory_order_acquire) &&
+                atomic_load_explicit(&s_journal_live, memory_order_acquire)) {
+                journal_fail(BRIDGE_CALL_RESULT_NO_PHONE, "the phone's hands-free link dropped",
+                             false);
+            }
         } else if (parameter->conn_stat.state == ESP_HF_CLIENT_CONNECTION_STATE_SLC_CONNECTED) {
             call_state_phone_link(true);
         }
@@ -727,6 +1168,7 @@ static void hfp_callback(esp_hf_client_cb_event_t event, esp_hf_client_cb_param_
                                 ? 16000U
                                 : 8000U;
             s31_audio_router_set_hfp_rate(rate);
+            atomic_store_explicit(&s_sco_fix_asked, false, memory_order_release);
             esp_err_t result = esp_hf_client_register_data_callback(
                 hfp_incoming_data_callback, hfp_outgoing_data_callback);
             if (result != ESP_OK) {
@@ -738,24 +1180,58 @@ static void hfp_callback(esp_hf_client_cb_event_t event, esp_hf_client_cb_param_
             s31_gateway_apply_session_event(BRIDGE_SESSION_EVENT_HFP_UP);
             esp_hf_client_outgoing_data_ready();
             ESP_LOGI(TAG, "HFP audio connected at %lu Hz", (unsigned long)rate);
+            if (atomic_load_explicit(&s_journal, memory_order_acquire)) {
+                atomic_store_explicit(&s_journal_sco, true, memory_order_release);
+                uint32_t now = now_ms();
+                uint32_t due = atomic_load_explicit(&s_journal_start_ms, memory_order_acquire) +
+                               S31_JOURNAL_BEEP_AFTER_MS;
+                if ((int32_t)(due - now) < 0) {
+                    due = now;
+                }
+                atomic_store_explicit(&s_journal_beep_at_ms, due | 1U, memory_order_release);
+                ESP_LOGI(TAG, "JOURNAL the phone's audio link is up: speak-now beep in %ld ms",
+                         (long)(int32_t)(due - now));
+            }
         } else if (parameter->audio_stat.state == ESP_HF_CLIENT_AUDIO_STATE_DISCONNECTED) {
             atomic_store(&s_hfp_audio_connected, false);
+            atomic_store_explicit(&s_call_end_ms, 0U, memory_order_release);
             s31_gateway_apply_session_event(BRIDGE_SESSION_EVENT_HFP_DOWN);
             ESP_LOGI(TAG, "HFP audio disconnected");
+            if (atomic_load_explicit(&s_journal, memory_order_acquire) &&
+                atomic_load_explicit(&s_journal_sco, memory_order_acquire)) {
+                journal_fail(BRIDGE_CALL_RESULT_ERROR, "the phone's audio link dropped", true);
+            }
         }
         break;
-    case ESP_HF_CLIENT_CIND_CALL_EVT:
+    case ESP_HF_CLIENT_CIND_CALL_EVT: {
+        bool was_present = s_call_present;
+        bool was_on = s_call_present || s_call_setup;
         s_call_present = parameter->call.status == ESP_HF_CALL_STATUS_CALL_IN_PROGRESS;
+        if (!was_on && s_call_present) {
+            atomic_store_explicit(&s_call_began_ms, now_ms() | 1U, memory_order_release);
+        }
+        if (was_present && !s_call_present &&
+            atomic_load_explicit(&s_hfp_audio_connected, memory_order_acquire)) {
+            atomic_store_explicit(&s_call_end_ms, now_ms() | 1U, memory_order_release);
+        } else if (s_call_present) {
+            atomic_store_explicit(&s_call_end_ms, 0U, memory_order_release);
+        }
         update_call_route();
         call_state_set(0, s_call_present ? 1U : 0U, "call");
         break;
-    case ESP_HF_CLIENT_CIND_CALL_SETUP_EVT:
+    }
+    case ESP_HF_CLIENT_CIND_CALL_SETUP_EVT: {
+        bool was_on = s_call_present || s_call_setup;
         s_call_setup = parameter->call_setup.status != ESP_HF_CALL_SETUP_STATUS_IDLE;
+        if (!was_on && s_call_setup) {
+            atomic_store_explicit(&s_call_began_ms, now_ms() | 1U, memory_order_release);
+        }
         update_call_route();
         call_state_set(1, parameter->call_setup.status <= 3 ? (uint8_t)parameter->call_setup.status
                                                              : 0U,
                        "callsetup");
         break;
+    }
     case ESP_HF_CLIENT_CIND_SERVICE_AVAILABILITY_EVT:
         atomic_store_explicit(&s_phone_service,
                               parameter->service_availability.status ==
@@ -780,6 +1256,26 @@ static void hfp_callback(esp_hf_client_cb_event_t event, esp_hf_client_cb_param_
         ESP_LOGI(TAG, "CALLSTATE ring");
         break;
     case ESP_HF_CLIENT_AT_RESPONSE_EVT:
+        atomic_fetch_add_explicit(&s_at_responses, 1U, memory_order_release);
+        if (atomic_exchange_explicit(&s_action_await_reply, false, memory_order_acq_rel)) {
+            bool ok = parameter->at_response.code == ESP_HF_AT_RESPONSE_CODE_OK;
+            unsigned last = atomic_load_explicit(&s_action_last, memory_order_acquire);
+            ESP_LOGI(TAG, "PHONEACTION phone answered %s", ok ? "OK" : "ERROR");
+            if (last == BRIDGE_ACTION_JOURNAL) {
+                if (!ok) {
+                    journal_fail(BRIDGE_CALL_RESULT_ERROR, "the phone answered ERROR", false);
+                } else if (atomic_load_explicit(&s_journal, memory_order_acquire)) {
+                    atomic_store_explicit(&s_journal_sco_deadline_ms,
+                                          (now_ms() + S31_JOURNAL_SCO_WAIT_MS) | 1U,
+                                          memory_order_release);
+                    atomic_store_explicit(&s_journal_live, true, memory_order_release);
+                    journal_result(BRIDGE_CALL_RESULT_OK, "the phone has the start");
+                }
+            } else if (last != BRIDGE_ACTION_JOURNAL_END) {
+                phone_action_tone(ok); /* the journal's end is silent: the car's call just ended */
+            }
+            break;
+        }
         call_at_response(parameter->at_response.code, parameter->at_response.cme);
         break;
     case ESP_HF_CLIENT_PROF_STATE_EVT:
@@ -805,9 +1301,20 @@ static void a2dp_data_callback(const uint8_t *data, uint32_t length)
 static void a2dp_callback(esp_a2d_cb_event_t event, esp_a2d_cb_param_t *parameter)
 {
     switch (event) {
-    case ESP_A2D_CONNECTION_STATE_EVT:
-        atomic_store_explicit(&s_a2dp_connection_state, parameter->conn_stat.state,
-                              memory_order_release);
+    case ESP_A2D_CONNECTION_STATE_EVT: {
+        int previous = atomic_exchange_explicit(&s_a2dp_connection_state,
+                                                parameter->conn_stat.state, memory_order_acq_rel);
+        if (parameter->conn_stat.state == ESP_A2D_CONNECTION_STATE_CONNECTING) {
+            atomic_store_explicit(&s_a2dp_open_cfg, false, memory_order_relaxed);
+        } else if (parameter->conn_stat.state == ESP_A2D_CONNECTION_STATE_CONNECTED) {
+            atomic_store_explicit(&s_a2dp_open_fails, 0U, memory_order_release);
+        } else if (parameter->conn_stat.state == ESP_A2D_CONNECTION_STATE_DISCONNECTED &&
+                   previous == ESP_A2D_CONNECTION_STATE_CONNECTING &&
+                   atomic_exchange_explicit(&s_a2dp_open_cfg, false, memory_order_relaxed)) {
+            unsigned int fails =
+                atomic_fetch_add_explicit(&s_a2dp_open_fails, 1U, memory_order_acq_rel) + 1U;
+            ESP_LOGW(TAG, "A2DP open failed after the media config (%u in a row)", fails);
+        }
         if (parameter->conn_stat.state == ESP_A2D_CONNECTION_STATE_CONNECTED ||
             parameter->conn_stat.state == ESP_A2D_CONNECTION_STATE_DISCONNECTED) {
             atomic_fetch_add_explicit(&s_a2dp_connection_completions, 1U, memory_order_release);
@@ -826,6 +1333,7 @@ static void a2dp_callback(esp_a2d_cb_event_t event, esp_a2d_cb_param_t *paramete
             s31_gateway_apply_session_event(BRIDGE_SESSION_EVENT_A2DP_DOWN);
         }
         break;
+    }
     case ESP_A2D_AUDIO_CFG_EVT: {
         const esp_a2d_mcc_t *codec = &parameter->audio_cfg.mcc;
         bool peer_allowed = upstream_allowed(parameter->audio_cfg.remote_bda);
@@ -845,6 +1353,7 @@ static void a2dp_callback(esp_a2d_cb_event_t event, esp_a2d_cb_param_t *paramete
             (void)esp_a2d_sink_disconnect(parameter->audio_cfg.remote_bda);
         } else {
             s31_audio_router_set_a2dp_rate(rate);
+            atomic_store_explicit(&s_a2dp_open_cfg, true, memory_order_relaxed);
             ESP_LOGI(TAG, "A2DP media configured at %lu Hz stereo SBC",
                      (unsigned long)rate);
         }
@@ -1310,6 +1819,306 @@ static void adaptive_profiles_step(bool *hfp_up, bool *hfp_down, bool *a2dp_up, 
 }
 #endif
 
+
+/* Music around calls (reconnect worker only). Android pauses the music for a call (ring, dial
+ * or talk) and plays it again when the call is over. A frozen-link restart in or just after the
+ * call breaks that: the phone sees the S31 go away and leaves the music paused (bench
+ * 2026-12-09: after a normal reject the music came back in about 3 s, after a restart at the
+ * ring never). So remember whether the music played when the call began. */
+static uint32_t s_music_seen_ms;  /* last tick the phone reported playing outside a call */
+static uint32_t s_call_gone_ms;   /* when the last call went away; 0 while one is on */
+static bool s_call_was_on;
+static bool s_music_before_call;
+
+/* Whether the phone played music up to the start of the call that is on (or just was). The start
+ * is the HFP callbacks' time, not this worker's tick, which can come late or not at all before a
+ * drop. */
+static bool music_before_call_began(uint32_t current_ms)
+{
+    uint32_t began = atomic_load_explicit(&s_call_began_ms, memory_order_acquire);
+    uint32_t at = began != 0U ? began : current_ms;
+    return s_music_seen_ms != 0U &&
+           (int32_t)(at - s_music_seen_ms) <= (int32_t)S31_FROZEN_MUSIC_LOOKBACK_MS;
+}
+
+static void music_call_track(uint32_t current_ms)
+{
+    portENTER_CRITICAL(&s_meta_mux);
+    bool playing = s_meta.have_play_status && s_meta.play_status == ESP_AVRC_PLAYBACK_PLAYING;
+    portEXIT_CRITICAL(&s_meta_mux);
+    bool call_on = s_call_present || s_call_setup;
+    if (call_on && !s_call_was_on) {
+        s_music_before_call = playing || music_before_call_began(current_ms);
+        s_call_gone_ms = 0U;
+    } else if (!call_on && s_call_was_on) {
+        s_call_gone_ms = current_ms | 1U;
+    }
+    s_call_was_on = call_on;
+    if (playing && !call_on) {
+        s_music_seen_ms = current_ms | 1U;
+    }
+}
+
+/* What the restart should resume: music playing now, or music a current or just-ended call
+ * paused. call_at_drop: a call was on as the link dropped (the drop clears the call flags). */
+static uint32_t frozen_resume_choice(uint32_t current_ms, bool playing, bool call_at_drop)
+{
+    bool call_on = s_call_present || s_call_setup || call_at_drop;
+    /* A call this worker has not seen start yet: judge its music from the callbacks' start. */
+    bool music_before_call = call_on && !s_call_was_on ? music_before_call_began(current_ms)
+                                                       : s_music_before_call;
+    bool call_recent = call_on || (s_call_gone_ms != 0U &&
+                                   current_ms - s_call_gone_ms <= S31_FROZEN_CALL_RECENT_MS);
+    /* A resume from the last restart still pending (car 2026-12-10 01:38: the link froze again
+     * as the call ended, before Play; the next restart must not drop it). */
+    if (s_resume_armed) {
+        return call_on && s_resume_after_call ? FROZEN_RESUME_AFTER_CALL : FROZEN_RESUME_PLAY;
+    }
+    if (call_on && (playing || music_before_call)) {
+        return FROZEN_RESUME_AFTER_CALL;
+    }
+    if (playing || (call_recent && music_before_call)) {
+        return FROZEN_RESUME_PLAY;
+    }
+    return FROZEN_RESUME_NONE;
+}
+
+/* Reconnect worker only. Android pauses the music when the S31's Bluetooth goes away, so after
+ * a frozen-link restart the phone comes back paused. If it was playing, press Play once the phone
+ * is back with its status settled, unless it already plays. A call on the phone cancels it,
+ * unless the restart came during a call: then Play waits for the call to be over. */
+static void resume_after_reset_tick(uint32_t current_ms)
+{
+    if (!s_resume_armed) {
+        return;
+    }
+    bool call_on = s_call_present || s_call_setup;
+    if (call_on && s_resume_after_call) {
+        s_resume_armed_ms = current_ms; /* the window restarts when the call is over */
+        s_resume_ready_ms = 0U;
+        if (!s_resume_wait_logged) {
+            s_resume_wait_logged = true;
+            ESP_LOGI(TAG, "PHONELINK the call is still on; Play waits until it is over");
+        }
+        return;
+    }
+    if (current_ms - s_resume_armed_ms > S31_FROZEN_RESUME_WINDOW_MS || call_on) {
+        s_resume_armed = false;
+        ESP_LOGI(TAG, "PHONELINK music not resumed after the restart (%s)",
+                 call_on ? "a call is on" : "the phone did not return");
+        return;
+    }
+    portENTER_CRITICAL(&s_meta_mux);
+    bool have = s_meta.have_play_status;
+    uint8_t status = s_meta.play_status;
+    portEXIT_CRITICAL(&s_meta_mux);
+    /* After a call, hands-free must be back too: only then is the phone's call state known. */
+    bool calls_known = !s_resume_after_call ||
+                       atomic_load_explicit(&s_hfp_service_state, memory_order_acquire) ==
+                           ESP_HF_CLIENT_CONNECTION_STATE_SLC_CONNECTED;
+    bool back = atomic_load_explicit(&s_avrcp_connected, memory_order_acquire) &&
+                atomic_load_explicit(&s_a2dp_connection_state, memory_order_acquire) ==
+                    ESP_A2D_CONNECTION_STATE_CONNECTED &&
+                have && calls_known;
+    if (!back) {
+        s_resume_ready_ms = 0U;
+        return;
+    }
+    if (s_resume_ready_ms == 0U) {
+        s_resume_ready_ms = current_ms | 1U;
+        return;
+    }
+    if (current_ms - s_resume_ready_ms < (s_resume_after_call
+                                              ? S31_FROZEN_RESUME_AFTER_CALL_SETTLE_MS
+                                              : S31_FROZEN_RESUME_SETTLE_MS)) {
+        return;
+    }
+    if (status == ESP_AVRC_PLAYBACK_PLAYING) {
+        s_resume_armed = false;
+        if (s_resume_presses == 0U) {
+            ESP_LOGI(TAG, "PHONELINK music playing again by itself after the restart");
+        } else {
+            ESP_LOGI(TAG, "PHONELINK music playing again after %u Play press(es)",
+                     (unsigned)s_resume_presses);
+        }
+        return;
+    }
+    if (s_resume_presses != 0U && current_ms - s_resume_pressed_ms < S31_FROZEN_RESUME_RETRY_MS) {
+        return;
+    }
+    if (s_resume_presses >= S31_FROZEN_RESUME_PRESSES) {
+        s_resume_armed = false;
+        ESP_LOGW(TAG, "PHONELINK the phone did not start playing after %u Play presses",
+                 (unsigned)s_resume_presses);
+        return;
+    }
+    /* A new origin per press: the same origin would count as a retry of the previous tap. */
+    uint32_t origin = 0x7e5e0000U |
+                      ((atomic_load_explicit(&s_frozen_resets, memory_order_relaxed) & 0xfffU) << 4) |
+                      (s_resume_presses & 0xfU);
+    esp_err_t result = s31_bt_send_avrcp(ESP_AVRC_PT_CMD_PLAY, BRIDGE_KEY_TAP, origin);
+    s_resume_presses++;
+    s_resume_pressed_ms = current_ms | 1U;
+    ESP_LOGI(TAG, "PHONELINK pressed Play after the restart (%u/%u; it was playing before%s): %s",
+             (unsigned)s_resume_presses, (unsigned)S31_FROZEN_RESUME_PRESSES,
+             s_resume_after_call ? " the call" : "", esp_err_to_name(result));
+}
+
+/* Reconnect worker only. The S31's controller can stop answering LMP while the phone sets
+ * up or removes call audio (car logs 2026-12-08/09): nothing then passes on the phone link
+ * for 30 s until it drops with 0x22, and the music stays off for 30-45 s. Two signs show it
+ * early: call audio still open S31_FROZEN_SCO_AFTER_CALL_MS after the call ended, or a call
+ * command (hang up, answer) the phone never answered. Either way the S31 asks the phone for
+ * its calls (AT+CLCC); a phone that answers is fine, one that stays silent for
+ * S31_FROZEN_PROBE_MS restarts the S31 (frozen_link_restart), and the phone reconnects. */
+static void frozen_link_check(uint32_t current_ms)
+{
+    static bool probing;
+    static uint32_t probe_ms;
+    static uint32_t probe_responses;
+    bool slc_up = atomic_load_explicit(&s_hfp_service_state, memory_order_acquire) ==
+                  ESP_HF_CLIENT_CONNECTION_STATE_SLC_CONNECTED;
+    uint32_t ended_ms = atomic_load_explicit(&s_call_end_ms, memory_order_acquire);
+    bool audio_after_call = ended_ms != 0U && !s_call_present && !s_call_setup &&
+                            atomic_load_explicit(&s_hfp_audio_connected, memory_order_acquire) &&
+                            current_ms - ended_ms >= S31_FROZEN_SCO_AFTER_CALL_MS;
+    if (!slc_up) {
+        probing = false;
+        atomic_store_explicit(&s_at_unanswered, false, memory_order_release);
+        return;
+    }
+    if (!probing) {
+        bool unanswered = atomic_exchange_explicit(&s_at_unanswered, false, memory_order_acq_rel);
+        if (!audio_after_call && !unanswered) {
+            return;
+        }
+        portENTER_CRITICAL(&s_call_mux);
+        bool command_waiting = s_call_pending;
+        portEXIT_CRITICAL(&s_call_mux);
+        if (command_waiting) {
+            if (unanswered) {
+                atomic_store_explicit(&s_at_unanswered, true, memory_order_release);
+            }
+            return; /* its answer (or timeout) comes first */
+        }
+        probe_responses = atomic_load_explicit(&s_at_responses, memory_order_acquire);
+        if (esp_hf_client_query_current_calls() != ESP_OK) {
+            return;
+        }
+        probing = true;
+        probe_ms = current_ms;
+        atomic_store_explicit(&s_call_end_ms, 0U, memory_order_release);
+        ESP_LOGW(TAG, "PHONELINK check: %s; asking the phone for its calls",
+                 unanswered ? "a call command got no answer"
+                            : "call audio still open after the call ended");
+        return;
+    }
+    bool answered = atomic_load_explicit(&s_at_responses, memory_order_acquire) != probe_responses;
+#if CONFIG_LARKBRIDGE_TEST_IMAGE
+    if (atomic_load_explicit(&s_test_probe_deaf, memory_order_acquire) ||
+        atomic_load_explicit(&s_test_frozen_calls, memory_order_acquire)) {
+        answered = false;
+    }
+#endif
+    if (answered) {
+        probing = false;
+        ESP_LOGI(TAG, "PHONELINK check: the phone answered in %u ms, link alive",
+                 (unsigned)(current_ms - probe_ms));
+        return;
+    }
+    if (current_ms - probe_ms < S31_FROZEN_PROBE_MS) {
+        return;
+    }
+    probing = false;
+#if CONFIG_LARKBRIDGE_TEST_IMAGE
+    atomic_store_explicit(&s_test_probe_deaf, false, memory_order_release);
+#endif
+    portENTER_CRITICAL(&s_meta_mux);
+    bool playing = s_meta.have_play_status && s_meta.play_status == ESP_AVRC_PLAYBACK_PLAYING;
+    portEXIT_CRITICAL(&s_meta_mux);
+    uint32_t resume = frozen_resume_choice(current_ms, playing, false);
+    atomic_fetch_add_explicit(&s_frozen_resets, 1U, memory_order_relaxed);
+    ESP_LOGW(TAG, "PHONELINK frozen: no answer from the phone in %u ms (music %s)",
+             (unsigned)S31_FROZEN_PROBE_MS,
+             resume == FROZEN_RESUME_AFTER_CALL ? "paused by the call; Play after it"
+             : playing                          ? "playing"
+             : resume == FROZEN_RESUME_PLAY     ? "paused by the call that just ended"
+                                                : "not playing");
+    frozen_link_restart(resume);
+}
+
+/* Reconnect worker only: after a 0x22 drop, start from a clean stack. The phone was away for
+ * 30 s either way, and a restart takes about as long as a reconnect. AVRCP clears the play
+ * status with the link, so "playing" is the status as the link dropped (the cache kept the
+ * last report through the frozen 30 s), or a playing tick of music_call_track just before. */
+static void lmp_drop_restart_check(uint32_t current_ms)
+{
+    if (!atomic_exchange_explicit(&s_lmp_drop_restart, false, memory_order_acq_rel)) {
+        return;
+    }
+    bool at_drop = atomic_load_explicit(&s_lmp_drop_playing, memory_order_relaxed);
+    bool call_at_drop = atomic_load_explicit(&s_lmp_drop_call, memory_order_relaxed);
+    uint32_t seen_age = s_music_seen_ms != 0U ? current_ms - s_music_seen_ms : UINT32_MAX;
+    bool playing = at_drop || seen_age <= S31_FROZEN_MUSIC_LOOKBACK_MS;
+    uint32_t resume = frozen_resume_choice(current_ms, playing, call_at_drop);
+    atomic_fetch_add_explicit(&s_frozen_resets, 1U, memory_order_relaxed);
+    ESP_LOGW(TAG, "PHONELINK frozen: the phone link dropped with 0x22; restarting for a clean "
+                  "stack (music %s; at drop %d, call %d, seen %ld ms ago)",
+             resume == FROZEN_RESUME_AFTER_CALL ? "paused by the call; Play after it"
+             : resume == FROZEN_RESUME_PLAY     ? "was playing; Play once the phone is back"
+                                                : "not playing",
+             (int)at_drop, (int)call_at_drop, seen_age == UINT32_MAX ? -1L : (long)seen_age);
+    frozen_link_restart(resume);
+}
+
+/* Reconnect worker only: A2DP opens that keep failing after the media config while
+ * hands-free is up mean Bluedroid kept state from a dropped link; only a restart has cleared
+ * it. Not during a call (the restart would cut its audio); at most
+ * S31_A2DP_OPEN_FAIL_RESTARTS_MAX in a row, so a phone that refuses A2DP cannot loop it. */
+static void a2dp_open_fail_check(uint32_t current_ms)
+{
+    bool a2dp_connected = atomic_load_explicit(&s_a2dp_connection_state, memory_order_acquire) ==
+                          ESP_A2D_CONNECTION_STATE_CONNECTED;
+#if CONFIG_LARKBRIDGE_TEST_IMAGE
+    if (atomic_load_explicit(&s_test_a2dp_fail, memory_order_acquire)) {
+        a2dp_connected = false;
+    }
+#endif
+    if (a2dp_connected) {
+        s_a2dp_fail_restarts = 0U;
+        return;
+    }
+    unsigned int fails = atomic_load_explicit(&s_a2dp_open_fails, memory_order_acquire);
+    if (fails < S31_A2DP_OPEN_FAIL_RESTART ||
+        atomic_load_explicit(&s_hfp_service_state, memory_order_acquire) !=
+            ESP_HF_CLIENT_CONNECTION_STATE_SLC_CONNECTED ||
+        s_call_present || s_call_setup) {
+        return;
+    }
+    if (s_a2dp_fail_restarts >= S31_A2DP_OPEN_FAIL_RESTARTS_MAX) {
+        if (fails == S31_A2DP_OPEN_FAIL_RESTART) {
+            ESP_LOGW(TAG, "PHONELINK A2DP keeps failing; %u restarts for it already, not again",
+                     (unsigned)s_a2dp_fail_restarts);
+            atomic_fetch_add_explicit(&s_a2dp_open_fails, 1U, memory_order_relaxed); /* log once */
+        }
+        return;
+    }
+    uint32_t seen_age = s_music_seen_ms != 0U ? current_ms - s_music_seen_ms : UINT32_MAX;
+    bool playing = meta_phone_playing() || seen_age <= S31_FROZEN_MUSIC_LOOKBACK_MS;
+    uint32_t resume = frozen_resume_choice(current_ms, playing, false);
+    ++s_a2dp_fail_restarts;
+    atomic_fetch_add_explicit(&s_frozen_resets, 1U, memory_order_relaxed);
+    ESP_LOGW(TAG, "PHONELINK A2DP open failed %u times in a row with hands-free up; restarting "
+                  "for a clean stack (%u/%u, music %s)",
+             fails, (unsigned)s_a2dp_fail_restarts, (unsigned)S31_A2DP_OPEN_FAIL_RESTARTS_MAX,
+             resume == FROZEN_RESUME_PLAY ? "was playing; Play once the phone is back"
+                                          : "not playing");
+    frozen_link_restart(resume);
+}
+
+static uint32_t s_reconnect_gate_logged = UINT32_MAX; /* reconnect worker only */
+static bool s_a2dp_call_wait_logged;                  /* reconnect worker only */
+
 static void reconnect_worker(void *context)
 {
     uint32_t started_ms = now_ms();
@@ -1338,6 +2147,13 @@ static void reconnect_worker(void *context)
     s31_phone_retry_t phone_retry = {0};
 #endif
     (void)context;
+    /* After a frozen-link restart that must press Play (no call on), page A2DP first: Play needs
+     * A2DP and AVRCP, and hands-free otherwise comes first and costs about 2 s (bench: A2DP up
+     * 2.2 s after hands-free). A restart during a call keeps hands-free first. */
+    if (s_resume_armed && !s_resume_after_call) {
+        prefer_hfp = false;
+        ESP_LOGI(TAG, "PHONELINK music to resume: reconnecting A2DP first");
+    }
 
     for (;;) {
         esp_bd_addr_t peer;
@@ -1387,6 +2203,11 @@ static void reconnect_worker(void *context)
                      (unsigned int)(conn_exists - conn_exists_before));
             force_recycle = true;
         }
+        music_call_track(current_ms);
+        phone_action_tick(current_ms);
+        lmp_drop_restart_check(current_ms); /* restarts the S31 after a 0x22 drop */
+        a2dp_open_fail_check(current_ms);   /* restarts it when A2DP keeps failing */
+        frozen_link_check(current_ms);      /* restarts the S31 on a frozen link */
         if (force_recycle) {
             (void)recycle_bt_stack();
             hfp.pending = false;
@@ -1404,6 +2225,7 @@ static void reconnect_worker(void *context)
             vTaskDelay(pdMS_TO_TICKS(250U));
             continue;
         }
+        resume_after_reset_tick(current_ms);
 
         bool reconnect_allowed = disconn_tick_allows_reconnect(current_ms);
         if (!reconnect_allowed) {
@@ -1491,6 +2313,15 @@ static void reconnect_worker(void *context)
             if (!(hfp_up && a2dp_up) && (int32_t)(current_ms - next_attempt_ms) >= 0) {
                 s31_reconnect_target_t target = s31_reconnect_choose_profile(
                     hfp_up, hfp_down, a2dp_up, a2dp_down, hfp.pending || a2dp.pending, prefer_hfp);
+                bool call_on = s_call_present || s_call_setup;
+                s31_reconnect_target_t chosen = target;
+                target = s31_reconnect_defer_for_call(target, call_on);
+                if (target != chosen && !s_a2dp_call_wait_logged) {
+                    s_a2dp_call_wait_logged = true;
+                    ESP_LOGI(TAG, "A2DP reconnect waits until the call is over");
+                } else if (!call_on) {
+                    s_a2dp_call_wait_logged = false;
+                }
                 reconnect_profile_t *profile = NULL;
                 bool disconnected = false;
                 if (target == S31_RECONNECT_HFP) {
@@ -1515,6 +2346,24 @@ static void reconnect_worker(void *context)
                     }
                 }
             }
+        }
+        /* Why no page goes out while the phone is away (bench 2026-12-10 04:39: 2 of 20 frozen-
+         * link restarts paged nothing until 14 s instead of 7 s). Logged when it changes. */
+        if (both_down) {
+            uint32_t gate = (reconnect_allowed ? 1U : 0U) | (boot_held ? 2U : 0U) |
+                            (profiles_ready ? 4U : 0U) | (hfp.pending ? 8U : 0U) |
+                            (a2dp.pending ? 16U : 0U) | (prefer_hfp ? 32U : 0U) |
+                            ((uint32_t)(hfp_state & 0xF) << 8) | ((uint32_t)(a2dp_state & 0xF) << 12);
+            if (gate != s_reconnect_gate_logged) {
+                s_reconnect_gate_logged = gate;
+                ESP_LOGI(TAG, "reconnect gate: allowed=%u boot_hold=%u ready=%u pending=%u/%u "
+                              "prefer_hfp=%u hfp=%d a2dp=%d next in %ld ms",
+                         gate & 1U, (gate >> 1) & 1U, (gate >> 2) & 1U, (gate >> 3) & 1U,
+                         (gate >> 4) & 1U, (gate >> 5) & 1U, hfp_state, a2dp_state,
+                         (long)(int32_t)(next_attempt_ms - current_ms));
+            }
+        } else {
+            s_reconnect_gate_logged = UINT32_MAX;
         }
         vTaskDelay(pdMS_TO_TICKS(250U));
     }
@@ -1547,6 +2396,7 @@ esp_err_t s31_bt_gateway_init(void)
     s_call_setup = false;
     s_call_route_active = false;
     disconn_tracker_restore();
+    frozen_restart_restore();
     s31_meta_cache_init(&s_meta);
     atomic_init(&s_meta_active, false);
     esp_bd_addr_t saved_peer = {0};
@@ -1683,6 +2533,13 @@ void s31_bt_get_status(s31_bt_status_t *status)
     status->a2dp_rx_bytes = (uint32_t)atomic_load_explicit(&s_a2dp_rx_bytes, memory_order_relaxed);
     status->hfp_audio_connected = atomic_load(&s_hfp_audio_connected);
     status->recycles = atomic_load_explicit(&s_bt_recycles, memory_order_relaxed);
+    status->lmp_to = atomic_load_explicit(&s_lmp_timeouts, memory_order_relaxed);
+    status->frozen_rst = atomic_load_explicit(&s_frozen_resets, memory_order_relaxed);
+    status->sco_in = atomic_load_explicit(&s_sco_in_n, memory_order_relaxed);
+    status->sco_in_len = atomic_load_explicit(&s_sco_in_len, memory_order_relaxed);
+    status->sco_out = atomic_load_explicit(&s_sco_out_n, memory_order_relaxed);
+    status->sco_out_len = atomic_load_explicit(&s_sco_out_len, memory_order_relaxed);
+    status->sco_fix = s31_hfp_sco_fix_count();
     status->conn_exists = larkbridge_conn_exists_count();
     status->avrcp_connected = atomic_load(&s_avrcp_connected);
     status->hfp_profile_ready = atomic_load(&s_hfp_profile_ready);
@@ -1712,6 +2569,43 @@ bool s31_bt_test_fault(const char *kind)
     } else if (strcmp(kind, "bt_recycle") == 0) {
         atomic_store_explicit(&s_test_recycle_requested, true, memory_order_release);
         ESP_LOGW(TAG, "TEST: requested local BT stack recycle");
+        return true;
+    } else if (strcmp(kind, "frozen_check") == 0) {
+        /* Runs the frozen-link check now; a live phone answers it. */
+        atomic_store_explicit(&s_at_unanswered, true, memory_order_release);
+        ESP_LOGW(TAG, "TEST: frozen-link check requested");
+        return true;
+    } else if (strcmp(kind, "frozen_link") == 0) {
+        /* Same, but the phone's answer is ignored: exercises the restart and reconnect. */
+        atomic_store_explicit(&s_test_probe_deaf, true, memory_order_release);
+        atomic_store_explicit(&s_at_unanswered, true, memory_order_release);
+        ESP_LOGW(TAG, "TEST: frozen phone link simulated (the next check goes unanswered)");
+        return true;
+    } else if (strcmp(kind, "lmp_drop") == 0) {
+        /* As if the phone link had just dropped with 0x22: exercises the restart that follows. */
+        atomic_store_explicit(&s_lmp_drop_playing, meta_phone_playing(), memory_order_relaxed);
+        atomic_store_explicit(&s_lmp_drop_call, s_call_present || s_call_setup,
+                              memory_order_relaxed);
+        /* A real drop takes hands-free down with it, which clears the call flags before the
+         * restart decides; do the same so a drop during a call is tested as it happens. */
+        s_call_present = false;
+        s_call_setup = false;
+        atomic_store_explicit(&s_lmp_drop_restart, true, memory_order_release);
+        ESP_LOGW(TAG, "TEST: phone link drop with 0x22 simulated");
+        return true;
+    } else if (strcmp(kind, "a2dp_open_fail") == 0) {
+        /* As if A2DP opens had failed after the media config enough times in a row (A2DP
+         * counts as down for the check until the restart). */
+        atomic_store_explicit(&s_test_a2dp_fail, true, memory_order_release);
+        atomic_store_explicit(&s_a2dp_open_fails, S31_A2DP_OPEN_FAIL_RESTART,
+                              memory_order_release);
+        ESP_LOGW(TAG, "TEST: %u A2DP open failures simulated", (unsigned)S31_A2DP_OPEN_FAIL_RESTART);
+        return true;
+    } else if (strcmp(kind, "frozen_calls") == 0) {
+        /* A link frozen at a ring: a wheel hang-up times out, the check goes unanswered, and
+         * the S31 restarts (which clears this). */
+        atomic_store_explicit(&s_test_frozen_calls, true, memory_order_release);
+        ESP_LOGW(TAG, "TEST: phone link frozen for call commands until the restart");
         return true;
     } else if (strcmp(kind, "conn_exists") == 0) {
         /* Same as a full page of 0x0b; recycles only if no profile is really up. */
@@ -1745,6 +2639,20 @@ bool s31_bt_test_fault(const char *kind)
         /* Reproduces a crash reboot (e.g. the controller sniff assert) for H-tests. */
         ESP_LOGW(TAG, "TEST: forced panic");
         abort();
+    } else if (strncmp(kind, "xapl:", 5) == 0) {
+        /* Phone-action channel probe: AT+XAPL=<text>,0 to the phone. Android passes vendor
+         * AT commands on to apps (VENDOR_SPECIFIC_HEADSET_EVENT); this checks what arrives. */
+        char text[64];
+        (void)snprintf(text, sizeof(text), "%s", kind + 5);
+        esp_err_t result = esp_hf_client_send_xapl(text, 0U);
+        ESP_LOGW(TAG, "TEST: AT+XAPL=%s,0 sent: %s", text, esp_err_to_name(result));
+        return true;
+    } else if (strncmp(kind, "accev:", 6) == 0) {
+        /* Same, with AT+IPHONEACCEV battery level 0-9 (Android shows it as the battery). */
+        unsigned level = (unsigned)strtoul(kind + 6, NULL, 10);
+        esp_err_t result = esp_hf_client_send_iphoneaccev(level > 9U ? 9U : level, false);
+        ESP_LOGW(TAG, "TEST: AT+IPHONEACCEV level %u sent: %s", level, esp_err_to_name(result));
+        return true;
     } else if (strcmp(kind, "avrcp_tap_stop") == 0) {
         command = ESP_AVRC_PT_CMD_STOP;
     } else if (strcmp(kind, "avrcp_tap_pause") == 0) {

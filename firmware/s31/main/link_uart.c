@@ -18,12 +18,16 @@
 #include "esp_log.h"
 #include "esp_random.h"
 #include "freertos/FreeRTOS.h"
+#include "freertos/queue.h"
 #include "freertos/task.h"
 #include "gateway_state.h"
 #include "s31_config.h"
 
-#define LINK_RX_BUFFER_BYTES 2048U
+/* 440 ms of car-mic traffic: the link task can be held off for 100 ms and more
+ * (a 2 KB buffer filled up in a 5-minute soak at 921600 baud, 2026-12-07). */
+#define LINK_RX_BUFFER_BYTES 8192U
 #define LINK_TX_BUFFER_BYTES 2048U
+#define LINK_RX_FULL_THRESHOLD 64U
 #define ROUTE_RETRY_PERIOD_MS 250U
 #define ROUTE_MAX_ATTEMPTS 5U
 
@@ -76,6 +80,14 @@ static bridge_link_timing_t s_live_rx;
 static bridge_link_timing_t s_rx_loop;
 #endif
 static _Atomic uint32_t s_protocol_errors;
+/* UART driver events: where lost link bytes come from (RX FIFO overflow, RX buffer
+ * full = this task too slow, framing/parity = the wire). */
+static QueueHandle_t s_uart_events;
+static uint32_t s_uart_fifo_ovf;
+static uint32_t s_uart_buffer_full;
+static uint32_t s_uart_frame_err;
+static uint32_t s_uart_parity_err;
+static size_t s_uart_rx_peak;
 static _Atomic uint32_t s_reliable_failures;
 
 static void announce_hello(void);
@@ -263,7 +275,7 @@ static void send_call_updates(TickType_t now)
         }
     }
     bridge_call_state_t state;
-    uint32_t gen = s31_bt_call_state(&state);
+    uint32_t gen = s31_bt_call_state_for_output(&state);
     if (gen == s_call_sent_gen && (now - s_call_sent_at) < pdMS_TO_TICKS(2000U)) {
         return;
     }
@@ -434,6 +446,14 @@ static void handle_packet(const bridge_packet_t *packet)
     case BRIDGE_MESSAGE_ACK:
         handle_ack(packet);
         break;
+    case BRIDGE_MESSAGE_CALL_AUDIO:
+        /* The car's mic. Malformed payloads are counted by the router (`mic.car_bad`):
+         * one bad audio packet is not a link fault. */
+        if (s_output_hello_valid) {
+            (void)s31_audio_router_write_car_mic(packet->sequence, packet->payload,
+                                                 packet->payload_length);
+        }
+        break;
     default:
         ESP_LOGW(TAG, "unsupported link message type=%u", packet->type);
         ++s_protocol_errors;
@@ -447,7 +467,7 @@ static void announce_hello(void)
     uint16_t capabilities = BRIDGE_CAP_USB_UAC | BRIDGE_CAP_HFP_HF |
                             BRIDGE_CAP_A2DP_SINK | BRIDGE_CAP_AVRCP_CONTROLLER |
                             BRIDGE_CAP_I2S_TX | BRIDGE_CAP_FAIL_CLOSED |
-                            BRIDGE_CAP_CALL_CONTROL;
+                            BRIDGE_CAP_CALL_CONTROL | BRIDGE_CAP_CALL_AUDIO;
 #if CONFIG_LARKBRIDGE_S31_ADAPTIVE_PROFILES
     capabilities |= BRIDGE_CAP_PHONE_PRESENCE;
 #endif
@@ -627,7 +647,31 @@ static void link_task(void *argument)
         int32_t until_periodic = (int32_t)(next_periodic - xTaskGetTickCount());
         TickType_t read_wait = until_periodic > 0 ? (TickType_t)until_periodic : 0U;
         if (read_wait > max_read_wait) read_wait = max_read_wait;
+        size_t buffered = 0U;
+        if (uart_get_buffered_data_len(S31_LINK_UART_PORT, &buffered) == ESP_OK &&
+            buffered > s_uart_rx_peak) {
+            s_uart_rx_peak = buffered;
+        }
         int count = uart_read_bytes(S31_LINK_UART_PORT, input, sizeof(input), read_wait);
+        uart_event_t event;
+        while (s_uart_events != NULL && xQueueReceive(s_uart_events, &event, 0) == pdTRUE) {
+            switch (event.type) {
+            case UART_FIFO_OVF:
+                ++s_uart_fifo_ovf;
+                break;
+            case UART_BUFFER_FULL:
+                ++s_uart_buffer_full;
+                break;
+            case UART_FRAME_ERR:
+                ++s_uart_frame_err;
+                break;
+            case UART_PARITY_ERR:
+                ++s_uart_parity_err;
+                break;
+            default:
+                break;
+            }
+        }
 #if CONFIG_LARKBRIDGE_TEST_IMAGE
         uint32_t read_done_ms = (uint32_t)(xTaskGetTickCount() * portTICK_PERIOD_MS);
         portENTER_CRITICAL(&s_link_timing_mux);
@@ -730,7 +774,11 @@ esp_err_t s31_link_uart_init(void)
                           S31_LINK_UART_RX_GPIO, UART_PIN_NO_CHANGE, UART_PIN_NO_CHANGE);
     if (result != ESP_OK) return result;
     result = uart_driver_install(S31_LINK_UART_PORT, LINK_RX_BUFFER_BYTES,
-                                 LINK_TX_BUFFER_BYTES, 0, NULL, 0);
+                                 LINK_TX_BUFFER_BYTES, 16, &s_uart_events, 0);
+    if (result != ESP_OK) return result;
+    /* At 921600 baud the default RX interrupt threshold (120 of the 128-byte FIFO)
+     * leaves 87 us for interrupt latency; 64 leaves about 700 us, as 115200 did. */
+    result = uart_set_rx_full_threshold(S31_LINK_UART_PORT, LINK_RX_FULL_THRESHOLD);
     if (result != ESP_OK) return result;
 
     bridge_stream_decoder_init(&s_decoder);
@@ -747,7 +795,7 @@ esp_err_t s31_link_uart_init(void)
     s_last_output_dropped_frames = 0U;
     s_last_output_i2s_errors = 0U;
     s31_gateway_set_uart_ready(true);
-    if (xTaskCreate(link_task, "s31_link", 6144, NULL, 8, NULL) != pdPASS) {
+    if (xTaskCreate(link_task, "s31_link", 6144, NULL, 12, NULL) != pdPASS) {
         s31_gateway_set_uart_ready(false);
         uart_driver_delete(S31_LINK_UART_PORT);
         return ESP_ERR_NO_MEM;
@@ -766,6 +814,11 @@ void s31_link_uart_get_stats(s31_link_stats_t *stats)
     stats->output_hello_valid = atomic_load_explicit(&s_output_hello_valid, memory_order_relaxed);
     stats->output_session_valid = atomic_load_explicit(&s_output_session_valid, memory_order_relaxed);
     stats->protocol_errors = atomic_load_explicit(&s_protocol_errors, memory_order_relaxed);
+    stats->uart_fifo_ovf = s_uart_fifo_ovf;
+    stats->uart_buffer_full = s_uart_buffer_full;
+    stats->uart_frame_err = s_uart_frame_err;
+    stats->uart_parity_err = s_uart_parity_err;
+    stats->uart_rx_peak = (uint32_t)s_uart_rx_peak;
     stats->reliable_failures = atomic_load_explicit(&s_reliable_failures, memory_order_relaxed);
     stats->output_fifo_frames = atomic_load_explicit(&s_last_output_fifo_frames, memory_order_relaxed);
     stats->output_fifo_min_frames = atomic_load_explicit(&s_last_output_fifo_min_frames, memory_order_relaxed);

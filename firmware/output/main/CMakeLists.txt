@@ -5,6 +5,8 @@ idf_component_register(
         "output_avrcp_meta.c"
         "output_meta_cache.c"
         "output_bluetooth.c"
+        "output_bt_role.c"
+        "output_call_audio.c"
         "output_control.c"
         "output_fake_call.c"
         "output_hfp_ag.c"
@@ -24,3 +26,8 @@ idf_component_register(
         heap
         nvs_flash
 )
+
+# output_bt_role.c calls Bluedroid's internal role-switch API (no public one exists).
+idf_component_get_property(bt_dir bt COMPONENT_DIR)
+set_source_files_properties(output_bt_role.c PROPERTIES INCLUDE_DIRECTORIES
+    "${bt_dir}/host/bluedroid/common/include;${bt_dir}/host/bluedroid/stack/include;${bt_dir}/common/osi/include;${bt_dir}/common/include")

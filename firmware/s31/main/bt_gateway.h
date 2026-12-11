@@ -10,6 +10,9 @@
 
 esp_err_t s31_bt_gateway_init(void);
 bool s31_bt_phone_connected(void);
+/* A car voice-tag action waits for, or just used, the phone's HFP, or a voice journal session is
+ * on (presence keeps HFP up). */
+bool s31_bt_phone_action_wants_hfp(void);
 bool s31_bt_avrcp_command_supported(uint8_t command);
 /* origin identifies the car tap (bridge_tap_origin of output session and sequence); a repeat
  * with the same origin is a retry of the same tap. */
@@ -27,6 +30,9 @@ bool s31_bt_call_test(const char *target, const char *verb, const char *arg);
 esp_err_t s31_bt_call_command(const bridge_call_command_t *command);
 /* Copies the phone's call state; returns a generation that changes with it. */
 uint32_t s31_bt_call_state(bridge_call_state_t *state);
+/* The same for the output: during a voice journal session (and S31_JOURNAL_MASK_TAIL_MS after)
+ * the phone's own journal call is hidden; only a ringing incoming call shows. */
+uint32_t s31_bt_call_state_for_output(bridge_call_state_t *state);
 /* Takes the phone's answer to the last command (or a timeout), once. */
 bool s31_bt_call_take_result(bridge_call_result_t *result);
 void s31_bt_call_counters(uint32_t *commands, uint32_t *failures);
@@ -38,6 +44,13 @@ typedef struct {
     uint32_t a2dp_rx_bytes;   /* decoded PCM bytes since boot; wraps */
     bool hfp_audio_connected;
     uint32_t recycles;     /* local stack recycles since boot */
+    uint32_t lmp_to;       /* phone links dropped for an LMP response timeout (0x22) since boot */
+    uint32_t frozen_rst;   /* S31 restarts for a frozen phone link since power-on */
+    uint32_t sco_in;       /* HFP SCO packets from the phone since boot */
+    uint32_t sco_in_len;   /* length of the last one */
+    uint32_t sco_out;      /* uplink requests from the stack since boot */
+    uint32_t sco_out_len;  /* length asked for by the last one */
+    uint32_t sco_fix;      /* CVSD plain-SCO links whose uplink size was fixed */
     uint32_t conn_exists;  /* pages that failed with HCI 0x0b since boot */
     bool avrcp_connected;
     bool hfp_profile_ready;

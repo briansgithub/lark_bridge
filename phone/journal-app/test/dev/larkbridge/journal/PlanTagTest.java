@@ -1,0 +1,70 @@
+package dev.larkbridge.journal;
+
+/** JVM unit tests for PlanTag (no Android needed). Run: ./test.sh */
+public final class PlanTagTest {
+    private static int failures;
+    private static int checks;
+
+    private static void eq(String expected, String actual, String input) {
+        checks++;
+        boolean ok = expected == null ? actual == null : expected.equals(actual);
+        if (!ok) {
+            failures++;
+            System.out.println("FAIL payload(\"" + input + "\") = " + q(actual) + ", expected " + q(expected));
+        }
+    }
+
+    private static void is(boolean expected, boolean actual, String what) {
+        checks++;
+        if (expected != actual) {
+            failures++;
+            System.out.println("FAIL " + what + ": expected " + expected);
+        }
+    }
+
+    private static String q(String s) { return s == null ? "null" : "\"" + s + "\""; }
+
+    private static void payload(String input, String expected) {
+        eq(expected, PlanTag.payload(input), input);
+    }
+
+    public static void main(String[] args) {
+        // Matches: the word "plan" at the start, any case, with or without separators.
+        payload("Plan refactor the Bluetooth reconnect logic", "refactor the Bluetooth reconnect logic");
+        payload("plan refactor the bluetooth reconnect logic", "refactor the bluetooth reconnect logic");
+        payload("Plan, fix the reconnect", "fix the reconnect");
+        payload("Plan: fix the reconnect", "fix the reconnect");
+        payload("PLAN. Fix the reconnect", "Fix the reconnect");
+        payload("plan for the garage shelves", "the garage shelves");
+        payload("Plan for: a weekend trip", "a weekend trip");
+        payload("  plan   - tidy the docs", "tidy the docs");
+        payload("plan\nline two", "line two");
+        payload("Plan", "");
+        payload("plan,", "");
+        payload("plan formatting the drive", "formatting the drive"); // "for" only as a whole word
+        // No match: other words that start with "plan", or "plan" later in the text.
+        payload("planet nine is far away", null);
+        payload("planning the trip to Asheville", null);
+        payload("plans for the weekend", null);
+        payload("planned maintenance", null);
+        payload("plan-b is ready", null);
+        payload("plan's scope is small", null);
+        payload("my plan is to rest", null);
+        payload("", null);
+        payload(null, null);
+
+        is(true, PlanTag.routesToNeonRelay("Plan, fix the reconnect"), "routes a tagged plan");
+        is(false, PlanTag.routesToNeonRelay("Plan"), "bare tag goes to the Doc");
+        is(false, PlanTag.routesToNeonRelay("Picked up milk and eggs"), "normal entry goes to the Doc");
+        is(false, PlanTag.routesToNeonRelay("planet x"), "planet goes to the Doc");
+        checks++;
+        String fb = PlanTag.fallbackText("Neon Relay not installed", "Plan, fix x");
+        if (!fb.equals("(Plan not sent to Neon Relay: Neon Relay not installed) Plan, fix x")) {
+            failures++;
+            System.out.println("FAIL fallbackText: " + fb);
+        }
+
+        System.out.println("PlanTagTest: " + (checks - failures) + "/" + checks + " passed");
+        if (failures > 0) System.exit(1);
+    }
+}

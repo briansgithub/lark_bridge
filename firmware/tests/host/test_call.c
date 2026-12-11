@@ -104,6 +104,49 @@ static void test_result_and_state(void)
     CHECK(!bridge_call_state_decode(payload, sizeof(payload), &s2));
 }
 
+static void test_action_numbers(void)
+{
+    CHECK(bridge_call_action_number("9995550101") == 1);
+    CHECK(bridge_call_action_number("9995550103") == 3);
+    CHECK(bridge_call_action_number("19995550199") == 99);
+    CHECK(bridge_call_action_number("+19995550100") == 0);
+    CHECK(bridge_call_action_number("5550142") == 42);
+    CHECK(bridge_call_action_number("9995550200") == -1); /* not 555-01xx */
+    CHECK(bridge_call_action_number("9995551234") == -1);
+    CHECK(bridge_call_action_number("29995550101") == -1); /* 11 digits, not a "1" prefix */
+    CHECK(bridge_call_action_number("999555010") == -1);
+    CHECK(bridge_call_action_number("555010") == -1);
+    CHECK(bridge_call_action_number("*5550101") == -1);
+    CHECK(bridge_call_action_number("999-555-0101") == -1); /* the car sends digits only */
+    CHECK(bridge_call_action_number("911") == -1);
+    /* The journal tag (555-0100) and its reserved end number (555-0101). */
+    CHECK(BRIDGE_ACTION_JOURNAL == 0 && BRIDGE_ACTION_JOURNAL_END == 1);
+    CHECK(bridge_call_action_number("9995550100") == BRIDGE_ACTION_JOURNAL);
+    CHECK(bridge_call_action_number("5550101") == BRIDGE_ACTION_JOURNAL_END);
+    /* 555-0104 and 555-0105 (the journal's old numbers) are ordinary actions now. */
+    CHECK(bridge_call_action_number("9995550104") == 4);
+    CHECK(bridge_call_action_number("5550105") == 5);
+    CHECK(bridge_call_action_number("") == -1);
+    CHECK(bridge_call_action_number(NULL) == -1);
+
+    /* The action command carries "0".."99" and survives the wire. */
+    bridge_call_command_t in = {.id = 7, .kind = BRIDGE_CALL_CMD_ACTION, .arg = "3"};
+    bridge_call_command_t out;
+    uint8_t payload[BRIDGE_CALL_COMMAND_PAYLOAD_SIZE];
+    CHECK(bridge_call_command_encode(&in, payload, sizeof(payload)) == sizeof(payload));
+    CHECK(bridge_call_command_decode(payload, sizeof(payload), &out));
+    CHECK(out.kind == BRIDGE_CALL_CMD_ACTION && strcmp(out.arg, "3") == 0);
+    snprintf(in.arg, sizeof(in.arg), "42");
+    CHECK(bridge_call_command_encode(&in, payload, sizeof(payload)) == sizeof(payload));
+    snprintf(in.arg, sizeof(in.arg), "100");
+    CHECK(bridge_call_command_encode(&in, payload, sizeof(payload)) == 0U);
+    snprintf(in.arg, sizeof(in.arg), "a");
+    CHECK(bridge_call_command_encode(&in, payload, sizeof(payload)) == 0U);
+    in.arg[0] = '\0';
+    CHECK(bridge_call_command_encode(&in, payload, sizeof(payload)) == 0U);
+    CHECK(strcmp(bridge_call_cmd_name(BRIDGE_CALL_CMD_ACTION), "action") == 0);
+}
+
 static void test_dial_allowlist(void)
 {
     CHECK(bridge_call_dial_allowed("5550100", "", true));
@@ -180,6 +223,7 @@ int main(void)
     test_command_rejects_bad_input();
     test_result_and_state();
     test_dial_allowlist();
+    test_action_numbers();
     test_protocol_accepts_new_types();
     test_console_commands();
     if (failures) {

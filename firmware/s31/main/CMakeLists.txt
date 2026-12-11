@@ -6,6 +6,7 @@ idf_component_register(
         "audio_router.c"
         "bt_gateway.c"
         "gateway_state.c"
+        "hfp_sco_fix.c"
         "link_uart.c"
         "media_meta_cache.c"
         "presence.c"
@@ -26,3 +27,8 @@ idf_component_register(
         usb
         usb_host_uac
 )
+
+# hfp_sco_fix.c fixes a field in Bluedroid's HF client control block (no public API).
+idf_component_get_property(bt_dir bt COMPONENT_DIR)
+set_source_files_properties(hfp_sco_fix.c PROPERTIES INCLUDE_DIRECTORIES
+    "${bt_dir}/host/bluedroid/common/include;${bt_dir}/host/bluedroid/stack/include;${bt_dir}/common/osi/include;${bt_dir}/common/include;${bt_dir}/host/bluedroid/bta/include;${bt_dir}/host/bluedroid/bta/hf_client/include")

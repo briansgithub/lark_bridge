@@ -18,6 +18,8 @@ add_library(bridge_common STATIC
     common/src/bridge_tap.c
     common/src/bridge_meta.c
     common/src/bridge_call.c
+    common/src/bridge_sco.c
+    common/src/bridge_carmic.c
 )
 target_include_directories(bridge_common PUBLIC common/include)
 

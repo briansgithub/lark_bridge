@@ -1,0 +1,123 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  LarkBridge Journal: the phone side of the car's voice journal (docs/plan-voice-journal.md).
+  The S31 sends AT+XAPL=LB-ACTION-00NN; Android broadcasts it to apps as a vendor-specific headset
+  event. Action 0 (car tag 555-0100) starts a session: a self-managed call that dials no one routes the bridge's
+  Bluetooth mic to this app, which records it; action 1 ends it. The recording is transcribed on
+  the phone and appended to a Google Doc through the user's own Apps Script web app.
+  Other actions are relayed as dev.larkbridge.journal.ACTION and, when mapped (CommandsActivity),
+  run a Tasker task through brian.carcmd.RUN.
+-->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="dev.larkbridge.journal"
+    android:versionCode="1"
+    android:versionName="0.1.0">
+
+    <uses-sdk android:minSdkVersion="33" android:targetSdkVersion="34" />
+
+    <!-- normal -->
+    <uses-permission android:name="android.permission.MANAGE_OWN_CALLS" />
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+    <uses-permission android:name="android.permission.VIBRATE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_PHONE_CALL" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <!-- runtime -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.READ_CONTACTS" />
+    <uses-permission android:name="android.permission.WRITE_CONTACTS" />
+    <!-- optional Tasker integration (task picker & listing when Tasker external access is enabled) -->
+    <uses-permission android:name="net.dinglisch.android.tasker.PERMISSION_RUN_TASKS" />
+    <!-- "Plan ..." entries go to Neon Relay's PlanCaptureReceiver (normal-level permission it defines;
+         granted only if Neon Relay is installed first, so install or reinstall this app after it). -->
+    <uses-permission android:name="com.neonrelay.permission.SUBMIT_PLAN" />
+
+    <queries>
+        <package android:name="net.dinglisch.android.taskerm" />
+        <package android:name="com.neonrelay" />
+        <intent>
+            <action android:name="net.dinglisch.android.tasker.ACTION_TASK_SELECT" />
+        </intent>
+        <intent>
+            <action android:name="net.dinglisch.android.tasker.ACTION_OPEN_PREFS" />
+        </intent>
+    </queries>
+
+    <application
+        android:label="LarkBridge Journal"
+        android:icon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_launcher_round"
+        android:theme="@style/Theme.LarkBridge"
+        android:supportsRtl="true"
+        android:allowBackup="false">
+
+        <activity
+            android:name=".CommandsActivity"
+            android:exported="false"
+            android:windowSoftInputMode="adjustResize" />
+
+        <activity
+            android:name=".MainActivity"
+            android:exported="true"
+            android:windowSoftInputMode="adjustResize">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <!-- "Quick Journal": a second launcher entry with no UI, for Quick Tap > Open app. It starts (or, if
+             one is recording, stops) a phone-mic journal session in JournalService and finishes. -->
+        <activity
+            android:name=".QuickJournalActivity"
+            android:label="Quick Journal"
+            android:icon="@mipmap/ic_quick_journal"
+            android:roundIcon="@mipmap/ic_quick_journal"
+            android:theme="@style/Theme.LarkBridge.Quick"
+            android:exported="true"
+            android:taskAffinity=""
+            android:excludeFromRecents="true"
+            android:noHistory="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <!-- Test hooks for adb only: android.permission.DUMP is held by the shell, not by apps. -->
+        <receiver
+            android:name=".ControlReceiver"
+            android:exported="true"
+            android:permission="android.permission.DUMP">
+            <intent-filter>
+                <action android:name="dev.larkbridge.journal.SIM" />
+                <action android:name="dev.larkbridge.journal.STATUS" />
+                <action android:name="dev.larkbridge.journal.FLUSH" />
+                <action android:name="dev.larkbridge.journal.TRANSCRIBE" />
+                <action android:name="dev.larkbridge.journal.CONFIG" />
+                <action android:name="dev.larkbridge.journal.SYNC_CONTACTS" />
+                <action android:name="dev.larkbridge.journal.ROUTE" />
+            </intent-filter>
+        </receiver>
+
+        <service
+            android:name=".JournalConnectionService"
+            android:exported="true"
+            android:permission="android.permission.BIND_TELECOM_CONNECTION_SERVICE">
+            <intent-filter>
+                <action android:name="android.telecom.ConnectionService" />
+            </intent-filter>
+        </service>
+
+        <service
+            android:name=".JournalService"
+            android:exported="false"
+            android:foregroundServiceType="microphone|phoneCall|connectedDevice" />
+    </application>
+</manifest>

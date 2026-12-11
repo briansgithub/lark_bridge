@@ -16,12 +16,14 @@
 #include "esp_mac.h"
 #include "esp_system.h"
 #include "esp_timer.h"
+#include "output_call_audio.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "output_audio.h"
 #include "output_avrcp_meta.h"
 #include "output_bluetooth.h"
+#include "output_bt_role.h"
 #include "output_control.h"
 #include "output_hfp_ag.h"
 #include "output_peer_store.h"
@@ -150,6 +152,28 @@ static void add_peer(bridge_json_t *json)
     bridge_json_str(json, "car_call", call.car_state);
     bridge_json_u32(json, "fwd_tx", call.sent);
     bridge_json_u32(json, "fwd_fail", call.failed);
+    output_call_audio_stats_t sco;
+    output_call_audio_get_stats(&sco);
+    bridge_json_u32(json, "car_sco", sco.rate);
+    bridge_json_u32(json, "sco_tx", sco.tx_bytes);
+    bridge_json_u32(json, "sco_tx_lvl", sco.tx_level);
+    bridge_json_u32(json, "sco_q", sco.queued);
+    bridge_json_u32(json, "sco_slip", sco.slips);
+    bridge_json_u32(json, "sco_rx", sco.rx_bytes);
+    bridge_json_u32(json, "sco_rx_lvl", sco.rx_level);
+    bridge_json_u32(json, "mic_tx", sco.mic_frames);
+    bridge_json_u32(json, "mic_drop", sco.mic_drops);
+    output_bt_role_stats_t role;
+    output_bt_role_get_stats(&role);
+    bridge_json_str(json, "car_role", role.role == OUTPUT_BT_ROLE_CENTRAL      ? "central"
+                                      : role.role == OUTPUT_BT_ROLE_PERIPHERAL ? "peripheral"
+                                                                               : "?");
+    bridge_json_u32(json, "role_req", role.requests);
+    bridge_json_u32(json, "role_ok", role.switched);
+    bridge_json_u32(json, "role_fail", role.failed);
+    bridge_json_u32(json, "role_unsent", role.not_sent);
+    bridge_json_u32(json, "role_st", role.last_status);
+    bridge_json_u32(json, "esco_relax", role.esco_relaxed);
     bridge_json_bool(json, "peer_saved", result == ESP_OK && found);
     if (result == ESP_OK && found) {
         char address[18];
@@ -229,6 +253,7 @@ static void build_stats(bridge_json_t *json, char *buffer, const char *type)
     bridge_json_u32(json, "i2s_err", audio.i2s_read_errors);
     bridge_json_u32(json, "i2s_gap_max_ms", audio.i2s_gap_max_ms);
     bridge_json_u32(json, "heap_pause", output_bluetooth_heap_guard_pauses());
+    bridge_json_u32(json, "sco_skip", output_bluetooth_sco_music_skips());
     bridge_json_object_end(json);
     bridge_json_object_begin(json, "hwm");
     bridge_json_u32(json, "stats", (uint32_t)uxTaskGetStackHighWaterMark(s_stats_task));

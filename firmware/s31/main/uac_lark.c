@@ -52,6 +52,14 @@ static atomic_bool s_lark_started;
 static bool s_reopen_pending;
 static uint8_t s_lark_address;
 static uint8_t s_lark_interface;
+/* The open mic: the Lark, or any other USB mic with a 48 kHz 16-bit alternate
+ * (stereo, or mono expanded to stereo). The Lark wins over any other mic. */
+static bool s_mic_is_lark;
+static uint8_t s_mic_channels = S31_AUDIO_CHANNELS;
+/* Another USB mic seen while one was open: opened when the open one goes. */
+static bool s_standby_valid;
+static uint8_t s_standby_address;
+static uint8_t s_standby_interface;
 static uint8_t s_reopen_attempts;
 static TickType_t s_reopen_at;
 static atomic_uint_fast32_t s_rx_packets;
@@ -140,9 +148,9 @@ static void post_device_event(uac_host_device_handle_t handle,
     }
 }
 
-static bool alt_supports_48k_s16_stereo(const uac_host_dev_alt_param_t *alternate)
+static bool alt_supports_48k_s16(const uac_host_dev_alt_param_t *alternate, uint8_t channels)
 {
-    if (alternate->format != 1U || alternate->channels != S31_AUDIO_CHANNELS ||
+    if (alternate->format != 1U || alternate->channels != channels ||
         alternate->subframe_size != sizeof(int16_t) ||
         alternate->bit_resolution != S31_AUDIO_BITS_PER_SAMPLE) {
         return false;
@@ -163,18 +171,32 @@ static bool alt_supports_48k_s16_stereo(const uac_host_dev_alt_param_t *alternat
     return false;
 }
 
-static bool device_has_required_alternate(uac_host_device_handle_t handle,
-                                          const uac_host_dev_info_t *information)
+/* Channels of the best 48 kHz 16-bit alternate: 2 (stereo), else 1 (mono), else 0. */
+static uint8_t device_capture_channels(uac_host_device_handle_t handle,
+                                       const uac_host_dev_info_t *information)
 {
+    uint8_t best = 0U;
     for (uint8_t alternate_number = 1U;
          alternate_number <= information->iface_alt_num; ++alternate_number) {
         uac_host_dev_alt_param_t alternate;
-        if (uac_host_get_device_alt_param(handle, alternate_number, &alternate) == ESP_OK &&
-            alt_supports_48k_s16_stereo(&alternate)) {
-            return true;
+        if (uac_host_get_device_alt_param(handle, alternate_number, &alternate) != ESP_OK) {
+            continue;
+        }
+        if (alt_supports_48k_s16(&alternate, S31_AUDIO_CHANNELS)) {
+            return S31_AUDIO_CHANNELS;
+        }
+        if (alt_supports_48k_s16(&alternate, 1U)) {
+            best = 1U;
         }
     }
-    return false;
+    return best;
+}
+
+static void remember_standby(uint8_t address, uint8_t interface_number)
+{
+    s_standby_valid = true;
+    s_standby_address = address;
+    s_standby_interface = interface_number;
 }
 
 static void close_lark(uac_host_device_handle_t handle)
@@ -217,8 +239,9 @@ static bool usb_addr_present(uint8_t address)
 
 static bool open_lark(uint8_t address, uint8_t interface_number)
 {
-    if (s_lark_handle != NULL) {
-        ESP_LOGW(TAG, "Ignoring a second USB microphone interface");
+    if (s_lark_handle != NULL && s_mic_is_lark) {
+        ESP_LOGW(TAG, "Lark in use: another USB microphone waits (address %u)", (unsigned)address);
+        remember_standby(address, interface_number);
         return false;
     }
     /* Guard against espressif/usb_host_uac 1.5.0 uac_host.c:2171 NULL-deref
@@ -255,26 +278,43 @@ static bool open_lark(uint8_t address, uint8_t interface_number)
         ESP_LOGW(TAG, "could not print UAC descriptor report: %s",
                  esp_err_to_name(result));
     }
-    if (information.VID != S31_LARK_USB_VID || information.PID != S31_LARK_USB_PID) {
-        ESP_LOGI(TAG, "Ignoring UAC microphone %04x:%04x", information.VID, information.PID);
-        close_lark(handle);
-        return false;
+    bool is_lark = information.VID == S31_LARK_USB_VID && information.PID == S31_LARK_USB_PID;
+    if (s_lark_handle != NULL) {
+        /* Another mic is open (not the Lark). Only the Lark replaces it. */
+        if (!is_lark) {
+            ESP_LOGI(TAG, "USB microphone %04x:%04x waits: another USB microphone is in use",
+                     information.VID, information.PID);
+            close_lark(handle);
+            remember_standby(address, interface_number);
+            return false;
+        }
+        ESP_LOGI(TAG, "Lark plugged in: it replaces the other USB microphone");
+        remember_standby(s_lark_address, s_lark_interface);
+        close_lark(s_lark_handle);
     }
-    if (!device_has_required_alternate(handle, &information)) {
-        ESP_LOGE(TAG, "LARK %04x:%04x lacks required 48 kHz/S16/stereo alternate",
-                 information.VID, information.PID);
-        s31_gateway_set_fault(BRIDGE_FAULT_UAC_LOST);
+    uint8_t channels = device_capture_channels(handle, &information);
+    if (channels == 0U) {
+        if (is_lark) {
+            ESP_LOGE(TAG, "LARK %04x:%04x lacks required 48 kHz/S16/stereo alternate",
+                     information.VID, information.PID);
+            s31_gateway_set_fault(BRIDGE_FAULT_UAC_LOST);
+        } else {
+            ESP_LOGI(TAG, "Ignoring USB microphone %04x:%04x: no 48 kHz 16-bit alternate",
+                     information.VID, information.PID);
+        }
         close_lark(handle);
         return false;
     }
     const uac_host_stream_config_t stream_config = {
-        .channels = S31_AUDIO_CHANNELS,
+        .channels = channels,
         .bit_resolution = S31_AUDIO_BITS_PER_SAMPLE,
         .sample_freq = S31_AUDIO_SAMPLE_RATE_HZ,
         .flags = 0,
     };
     s_lark_handle = handle;
     s_lark_started = false;
+    s_mic_is_lark = is_lark;
+    s_mic_channels = channels;
     result = uac_host_device_start(handle, &stream_config);
     if (result != ESP_OK) {
         ESP_LOGE(TAG, "Could not start LARK capture: %s", esp_err_to_name(result));
@@ -288,9 +328,12 @@ static bool open_lark(uint8_t address, uint8_t interface_number)
     s_lark_interface = interface_number;
     s_reopen_pending = false;
     s_reopen_attempts = 0U;
+    if (s_standby_valid && s_standby_address == address) {
+        s_standby_valid = false;
+    }
     s31_gateway_apply_session_event(BRIDGE_SESSION_EVENT_LARK_PRESENT);
-    ESP_LOGI(TAG, "LARK %04x:%04x capture ready at 48 kHz/S16/stereo",
-             information.VID, information.PID);
+    ESP_LOGI(TAG, "%s %04x:%04x capture ready at 48 kHz/S16/%s", is_lark ? "LARK" : "USB mic",
+             information.VID, information.PID, channels == 1U ? "mono (sent as stereo)" : "stereo");
     return true;
 }
 
@@ -324,13 +367,16 @@ static void handle_device_event(const uac_queue_event_t *message)
     case UAC_HOST_DEVICE_EVENT_RX_DONE:
         if (handle == s_lark_handle) {
             static uint8_t capture[UAC_READ_BYTES];
+            static int16_t stereo[UAC_READ_BYTES / sizeof(int16_t)];
+            /* Mono mics read half as much, so the stereo copy fits the same size. */
+            uint32_t read_cap = s_mic_channels == 1U ? sizeof(capture) / 2U : sizeof(capture);
             uint32_t bytes_read = 0;
             esp_err_t result = ESP_OK;
             /* Drain what is buffered, bounded to the driver buffer so one pass cannot spin. */
             for (unsigned pass = 0U;
                  pass < UAC_DRIVER_BUFFER_BYTES / UAC_READ_BYTES + 1U; ++pass) {
                 bytes_read = 0U;
-                result = uac_host_device_read(handle, capture, sizeof(capture), &bytes_read, 0);
+                result = uac_host_device_read(handle, capture, read_cap, &bytes_read, 0);
                 if (result == ESP_ERR_TIMEOUT) {
                     result = ESP_OK; /* ring empty: drained */
                 }
@@ -340,7 +386,17 @@ static void handle_device_event(const uac_queue_event_t *message)
                 atomic_fetch_add_explicit(&s_rx_packets, 1U, memory_order_relaxed);
                 atomic_fetch_add_explicit(&s_rx_bytes, bytes_read, memory_order_relaxed);
                 note_signal(capture, bytes_read);
-                s31_audio_router_write_lark(capture, bytes_read);
+                if (s_mic_channels == 1U) {
+                    const int16_t *mono = (const int16_t *)capture;
+                    uint32_t samples = bytes_read / sizeof(int16_t);
+                    for (uint32_t i = 0U; i < samples; ++i) {
+                        stereo[2U * i] = mono[i];
+                        stereo[2U * i + 1U] = mono[i];
+                    }
+                    s31_audio_router_write_lark((const uint8_t *)stereo, samples * 2U * sizeof(int16_t));
+                } else {
+                    s31_audio_router_write_lark(capture, bytes_read);
+                }
             }
             if (result == ESP_ERR_INVALID_STATE) {
                 /* Interface already left ACTIVE during uac_host disconnect teardown;
@@ -371,6 +427,13 @@ static void handle_device_event(const uac_queue_event_t *message)
         atomic_fetch_add_explicit(&s_disconnects, 1U, memory_order_relaxed);
         ESP_LOGW(TAG, "USB audio device disconnected");
         close_lark(handle);
+        /* A waiting mic (plugged in while this one was in use) takes over. */
+        if (s_standby_valid) {
+            s_standby_valid = false;
+            if (usb_addr_present(s_standby_address)) {
+                (void)open_lark(s_standby_address, s_standby_interface);
+            }
+        }
         break;
     case UAC_HOST_DEVICE_EVENT_TX_DONE:
     default:
@@ -435,11 +498,13 @@ static void uac_task(void *argument)
         report_lost_events();
         if (message.kind == UAC_QUEUE_DRIVER_EVENT &&
             message.data.driver.event == UAC_HOST_DRIVER_EVENT_RX_CONNECTED) {
-            if (s_lark_handle == NULL) {
+            /* open_lark decides: a free slot opens it, the Lark replaces another
+             * mic, and anything else waits as the standby mic. */
+            bool was_free = s_lark_handle == NULL;
+            if (open_lark(message.data.driver.address, message.data.driver.interface_number) ||
+                was_free) {
                 s_reopen_pending = false;
                 s_reopen_attempts = 0U;
-                (void)open_lark(message.data.driver.address,
-                                message.data.driver.interface_number);
             }
         } else if (message.kind == UAC_QUEUE_DEVICE_EVENT) {
             handle_device_event(&message);

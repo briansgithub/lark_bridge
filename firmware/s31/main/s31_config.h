@@ -17,7 +17,8 @@ enum {
     S31_LINK_UART_PORT = 1,
     S31_LINK_UART_TX_GPIO = 43,
     S31_LINK_UART_RX_GPIO = 44,
-    S31_LINK_UART_BAUD = 115200,
+    /* 921600 since the car-mic uplink (CALL_AUDIO, about 18 kB/s); must match the 32UE. */
+    S31_LINK_UART_BAUD = 921600,
 
     S31_LINK_HEARTBEAT_PERIOD_MS = 500,
     S31_LINK_TIMEOUT_MS = 1400,
@@ -29,6 +30,37 @@ enum {
     S31_BT_RECONNECT_STALL_MS = 10000,
     S31_BT_RECONNECT_RECYCLE_STALLS = 2,
     S31_BT_RECONNECT_RECYCLE_COOLDOWN_MS = 30000,
+    /* Frozen phone link (bt_gateway.c, frozen_link_check): call audio still open this long
+     * after a call ended (a phone closes it within 0.5 s), or a call command unanswered,
+     * makes the S31 ask the phone for its calls; no answer in this long restarts the S31.
+     * 2 s each (were 3 s): a live phone closes call audio and answers within 0.5 s. */
+    S31_FROZEN_SCO_AFTER_CALL_MS = 2000,
+    S31_FROZEN_PROBE_MS = 2000,
+    /* After that restart Android pauses the music; Play is pressed once the phone is back
+     * (status settled this long), if it was playing, within the window from boot (or from the
+     * end of the call, for a restart during one). */
+    S31_FROZEN_RESUME_SETTLE_MS = 1500,
+    S31_FROZEN_RESUME_WINDOW_MS = 60000,
+    /* Right after a call Android ignores Play (bench 2026-12-09: a press 1.8 s after the call
+     * ended did nothing, one 26 s after worked; after a normal reject the phone itself resumed
+     * at 3.7 s). So wait this long after a call, and press again until the phone reports
+     * playing, this many times this far apart. */
+    S31_FROZEN_RESUME_AFTER_CALL_SETTLE_MS = 4000,
+    S31_FROZEN_RESUME_RETRY_MS = 3000,
+    S31_FROZEN_RESUME_PRESSES = 4,
+    /* Music counts as playing before a call if the phone reported it playing this close to the
+     * call's start (Android pauses it for the call, and its status changes first). A restart
+     * during a call, or this soon after one ended, resumes that music. Measured 2026-12-10,
+     * 305 calls: pause to call start median 70 ms, p95 210 ms, max 560 ms (car). Was 5 s, which
+     * also resumed music the driver had paused up to 5 s before a call. */
+    S31_FROZEN_MUSIC_LOOKBACK_MS = 1500,
+    S31_FROZEN_CALL_RECENT_MS = 15000,
+    /* A2DP opens that get as far as the media config and then fail (BTA_AV_OPEN_EVT status 3)
+     * this many times in a row, with hands-free up and no call, restart the S31: Bluedroid kept
+     * state from a dropped link (car 2026-12-10 00:59: 18 failures in a row until a restart).
+     * At most this many such restarts in a row, until A2DP connects again. */
+    S31_A2DP_OPEN_FAIL_RESTART = 3,
+    S31_A2DP_OPEN_FAIL_RESTARTS_MAX = 2,
     /* L2CAP tries Create_Connection 6 times per page; a full page of 0x0b
      * ("connection exists") with no profile up means an orphaned ACL. */
     S31_BT_CONN_EXISTS_RECYCLE = 6,
@@ -72,6 +104,14 @@ enum {
     S31_ALERT_BEEP_DBFS = -12,
     /* A flaky mic in a call must not beep every few seconds: one beep per minute. */
     S31_ALERT_BEEP_MIN_GAP_MS = 60000,
+    /* Car voice-tag phone action: the phone took it (short high) or not (long low). */
+    S31_ACTION_OK_BEEP_HZ = 1320,
+    S31_ACTION_OK_BEEP_MS = 150,
+    S31_ACTION_FAIL_BEEP_HZ = 330,
+    S31_ACTION_FAIL_BEEP_MS = 700,
+    /* Voice journal: "speak now" once the phone's audio link is up. */
+    S31_JOURNAL_GO_BEEP_HZ = 880,
+    S31_JOURNAL_GO_BEEP_MS = 300,
 };
 
 #define S31_BT_DEVICE_NAME "LarkBridge"

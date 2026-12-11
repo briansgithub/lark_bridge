@@ -50,6 +50,16 @@ static inline s31_reconnect_target_t s31_reconnect_choose_profile(
     return S31_RECONNECT_NONE;
 }
 
+/* No A2DP page while a call is on: the open can collide with the phone setting up call audio
+ * and freeze the link (bench 2026-12-10 05:32: A2DP paged right after a restart, before the
+ * call audio opened; the open stalled, call audio never came, then 0x22). Music cannot play
+ * during a call anyway; the page goes out once the call is over. */
+static inline s31_reconnect_target_t s31_reconnect_defer_for_call(s31_reconnect_target_t target,
+                                                                 bool call_on)
+{
+    return call_on && target == S31_RECONNECT_A2DP ? S31_RECONNECT_NONE : target;
+}
+
 /* Normal unanswered pages complete in ~5.12 s (Page Timeout). Hitting the 10 s
  * stall guard repeatedly with both profiles down indicates an orphaned ACL in
  * the controller / wedged Bluedroid L2CAP state (D4). */
