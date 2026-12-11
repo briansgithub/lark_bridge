@@ -602,32 +602,101 @@ static void call_at_response(esp_hf_at_response_code_t code, esp_hf_cme_err_t cm
  * to apps: AT+XAPL=LB-ACTION-NN,0 as VENDOR_SPECIFIC_HEADSET_EVENT (category companyid.76,
  * which Tasker's Intent Received cannot match), and AT+IPHONEACCEV level as
  * BATTERY_LEVEL_CHANGED (Tasker can). A level repeated unchanged is not broadcast, so actions
- * 0..8 send their level and, S31_ACTION_REST_MS later, the rest level 9. */
+ * 0..8 send their level and, S31_ACTION_REST_MS later, the rest level 9.
+ *
+ * The phone's HFP may be down (Lark off, no call forwarding): the action then waits up to
+ * S31_ACTION_WAIT_MS while presence brings HFP up for it, and HFP stays wanted
+ * S31_ACTION_HOLD_MS after the send. The phone's answer to the XAPL plays a tone on the car
+ * output (best effort: heard only while the car plays Bluetooth audio). */
 #define S31_ACTION_LEVELS 9U  /* actions 0..8 have a battery level; 9 is the rest level */
 #define S31_ACTION_REST_LEVEL 9U
 #define S31_ACTION_REST_MS 1500U
-static _Atomic uint32_t s_action_rest_ms; /* 0: no rest level due */
+#define S31_ACTION_WAIT_MS 20000U
+#define S31_ACTION_HOLD_MS 6000U
+static _Atomic uint32_t s_action_rest_ms;     /* 0: no rest level due */
+static _Atomic uint32_t s_action_pending;     /* 0: none, else action + 1 */
+static _Atomic uint32_t s_action_deadline_ms; /* while pending */
+static _Atomic uint32_t s_action_hfp_until_ms; /* 0: no HFP hold */
+static atomic_bool s_action_await_reply;      /* the next AT answer is the XAPL's */
 
-static esp_err_t phone_action(const char *arg)
+static bool phone_slc_up(void)
 {
-    unsigned action = (unsigned)strtoul(arg, NULL, 10);
+    return atomic_load_explicit(&s_hfp_service_state, memory_order_acquire) ==
+           ESP_HF_CLIENT_CONNECTION_STATE_SLC_CONNECTED;
+}
+
+static void phone_action_tone(bool ok)
+{
+    s31_audio_router_beep(ok ? S31_ACTION_OK_BEEP_HZ : S31_ACTION_FAIL_BEEP_HZ,
+                          ok ? S31_ACTION_OK_BEEP_MS : S31_ACTION_FAIL_BEEP_MS);
+}
+
+static void phone_action_send(unsigned action)
+{
     char text[24];
     (void)snprintf(text, sizeof(text), "LB-ACTION-%02u", action);
+    uint32_t sent_ms = now_ms();
+    atomic_store_explicit(&s_action_await_reply, true, memory_order_release);
     esp_err_t result = esp_hf_client_send_xapl(text, 0U);
     if (result == ESP_OK && action < S31_ACTION_LEVELS) {
         result = esp_hf_client_send_iphoneaccev(action, false);
-        atomic_store_explicit(&s_action_rest_ms, (now_ms() + S31_ACTION_REST_MS) | 1U,
+        atomic_store_explicit(&s_action_rest_ms, (sent_ms + S31_ACTION_REST_MS) | 1U,
                               memory_order_release);
     }
+    atomic_store_explicit(&s_action_hfp_until_ms,
+                          (sent_ms + S31_ACTION_REST_MS + S31_ACTION_HOLD_MS) | 1U,
+                          memory_order_release);
     ESP_LOGI(TAG, "PHONEACTION %u: AT+XAPL=%s%s: %s", action, text,
              action < S31_ACTION_LEVELS ? " + battery level" : " (no battery level)",
              esp_err_to_name(result));
-    return result;
+    if (result != ESP_OK) {
+        atomic_store_explicit(&s_action_await_reply, false, memory_order_release);
+        phone_action_tone(false);
+    }
 }
 
-/* Worker tick: the rest level after an action, so the next one is a change again. */
-static void phone_action_rest(uint32_t current_ms)
+/* An action from the 32UE: sent now, or held until the phone's HFP is up. */
+static esp_err_t phone_action_request(const bridge_call_command_t *command)
 {
+    unsigned action = (unsigned)strtoul(command->arg, NULL, 10);
+    if (phone_slc_up()) {
+        phone_action_send(action);
+        return ESP_OK;
+    }
+    atomic_store_explicit(&s_action_deadline_ms, (now_ms() + S31_ACTION_WAIT_MS) | 1U,
+                          memory_order_release);
+    atomic_store_explicit(&s_action_pending, action + 1U, memory_order_release);
+    ESP_LOGI(TAG, "PHONEACTION %u (id=%u) waits for the phone's hands-free link", action,
+             command->id);
+    return ESP_OK;
+}
+
+/* Presence: keep (or bring up) the phone's HFP for a waiting or just-sent action. */
+bool s31_bt_phone_action_wants_hfp(void)
+{
+    if (atomic_load_explicit(&s_action_pending, memory_order_acquire) != 0U) {
+        return true;
+    }
+    uint32_t until = atomic_load_explicit(&s_action_hfp_until_ms, memory_order_acquire);
+    return until != 0U && (int32_t)(now_ms() - until) < 0;
+}
+
+/* Worker tick: send a waiting action once HFP is up (or give up), then the rest level. */
+static void phone_action_tick(uint32_t current_ms)
+{
+    uint32_t pending = atomic_load_explicit(&s_action_pending, memory_order_acquire);
+    if (pending != 0U) {
+        if (phone_slc_up()) {
+            atomic_store_explicit(&s_action_pending, 0U, memory_order_release);
+            phone_action_send(pending - 1U);
+        } else if ((int32_t)(current_ms -
+                             atomic_load_explicit(&s_action_deadline_ms, memory_order_acquire)) >= 0) {
+            atomic_store_explicit(&s_action_pending, 0U, memory_order_release);
+            ESP_LOGW(TAG, "PHONEACTION %u dropped: no phone hands-free link in %u s", pending - 1U,
+                     S31_ACTION_WAIT_MS / 1000U);
+            phone_action_tone(false);
+        }
+    }
     uint32_t due = atomic_load_explicit(&s_action_rest_ms, memory_order_acquire);
     if (due == 0U || (int32_t)(current_ms - due) < 0) {
         return;
@@ -641,6 +710,9 @@ esp_err_t s31_bt_call_command(const bridge_call_command_t *command)
 {
     if (command == NULL) {
         return ESP_ERR_INVALID_ARG;
+    }
+    if (command->kind == BRIDGE_CALL_CMD_ACTION) {
+        return phone_action_request(command); /* no call: not a pending call command */
     }
     char masked[32] = "";
     if (command->kind == BRIDGE_CALL_CMD_DIAL) {
@@ -699,9 +771,6 @@ esp_err_t s31_bt_call_command(const bridge_call_command_t *command)
             break;
         case BRIDGE_CALL_CMD_DTMF:
             result = esp_hf_client_send_dtmf(command->arg[0]);
-            break;
-        case BRIDGE_CALL_CMD_ACTION:
-            result = phone_action(command->arg);
             break;
         default:
             return ESP_ERR_INVALID_ARG;
@@ -1013,6 +1082,12 @@ static void hfp_callback(esp_hf_client_cb_event_t event, esp_hf_client_cb_param_
         break;
     case ESP_HF_CLIENT_AT_RESPONSE_EVT:
         atomic_fetch_add_explicit(&s_at_responses, 1U, memory_order_release);
+        if (atomic_exchange_explicit(&s_action_await_reply, false, memory_order_acq_rel)) {
+            bool ok = parameter->at_response.code == ESP_HF_AT_RESPONSE_CODE_OK;
+            ESP_LOGI(TAG, "PHONEACTION phone answered %s", ok ? "OK" : "ERROR");
+            phone_action_tone(ok);
+            break;
+        }
         call_at_response(parameter->at_response.code, parameter->at_response.cme);
         break;
     case ESP_HF_CLIENT_PROF_STATE_EVT:
@@ -1941,7 +2016,7 @@ static void reconnect_worker(void *context)
             force_recycle = true;
         }
         music_call_track(current_ms);
-        phone_action_rest(current_ms);
+        phone_action_tick(current_ms);
         lmp_drop_restart_check(current_ms); /* restarts the S31 after a 0x22 drop */
         a2dp_open_fail_check(current_ms);   /* restarts it when A2DP keeps failing */
         frozen_link_check(current_ms);      /* restarts the S31 on a frozen link */

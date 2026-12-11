@@ -52,6 +52,7 @@ static void presence_task(void *context)
             .call_active = gateway.session.call_active || bt.hfp_audio_connected,
             .now_ms = now_ms(),
             .car_calls = s31_link_output_call_fwd(),
+            .phone_action = s31_bt_phone_action_wants_hfp(),
         };
 #if CONFIG_LARKBRIDGE_TEST_IMAGE
         if (s_test_mic >= 0) {

@@ -21,7 +21,7 @@ static void step(s31_presence_t *p, bool car, bool mic, bool call, uint32_t ms)
     uint32_t end = g_now + ms;
     do {
         g_now += 250U;
-        s31_presence_input_t in = {car, mic, call, g_now, false};
+        s31_presence_input_t in = {car, mic, call, g_now, false, false};
         g_events |= s31_presence_update(p, &in);
     } while ((int32_t)(end - g_now) > 0);
 }
@@ -32,9 +32,52 @@ static void step_fwd(s31_presence_t *p, bool car, bool mic, bool call, uint32_t 
     uint32_t end = g_now + ms;
     do {
         g_now += 250U;
-        s31_presence_input_t in = {car, mic, call, g_now, true};
+        s31_presence_input_t in = {car, mic, call, g_now, true, false};
         g_events |= s31_presence_update(p, &in);
     } while ((int32_t)(end - g_now) > 0);
+}
+
+/* As step(), with a car voice-tag action holding the phone's HFP. */
+static void step_action(s31_presence_t *p, bool car, bool mic, uint32_t ms)
+{
+    uint32_t end = g_now + ms;
+    do {
+        g_now += 250U;
+        s31_presence_input_t in = {car, mic, false, g_now, false, true};
+        g_events |= s31_presence_update(p, &in);
+    } while ((int32_t)(end - g_now) > 0);
+}
+
+/* Voice-tag actions borrow HFP with the Lark off and no forwarding, then give it back
+ * without counting as a flaky-mic drop (which would slow the Lark's next return). */
+static int action_tests(void)
+{
+    s31_presence_t p;
+    g_start = g_now = 5000U;
+    s31_presence_init(&p, g_now);
+    step(&p, true, false, false, 3000U);
+    CHECK(p.wanted == S31_PRESENCE_A2DP);
+    for (int i = 0; i < 3; ++i) {
+        step_action(&p, true, false, 6000U);
+        CHECK(p.wanted == S31_PRESENCE_A2DP_HFP);
+        step(&p, true, false, false, 1000U);
+        CHECK(p.wanted == S31_PRESENCE_A2DP);
+        CHECK(!p.idle_dropped);
+        CHECK(!p.slow_return);
+    }
+    /* Car not (yet) present: the action still brings HFP up. */
+    s31_presence_init(&p, g_now);
+    step_action(&p, false, false, 1000U);
+    CHECK(p.wanted == S31_PRESENCE_A2DP_HFP);
+    step(&p, false, false, false, 1000U);
+    CHECK(p.wanted == S31_PRESENCE_NONE);
+    /* A live mic keeps HFP after the action ends. */
+    s31_presence_init(&p, g_now);
+    step(&p, true, true, false, 3000U);
+    step_action(&p, true, true, 2000U);
+    step(&p, true, true, false, 1000U);
+    CHECK(p.wanted == S31_PRESENCE_A2DP_HFP);
+    return 0;
 }
 
 static uint32_t take_events(void)
@@ -165,7 +208,7 @@ static int run(uint32_t start)
     /* Sparse updates: a call where the caller misses ticks still beeps then expires. */
     if (settle_headset(&p)) return 1;
     {
-        s31_presence_input_t in = {true, false, true, g_now += 250U, false};
+        s31_presence_input_t in = {true, false, true, g_now += 250U, false, false};
         g_events |= s31_presence_update(&p, &in);
         in.now_ms = (g_now += 20000U);
         g_events |= s31_presence_update(&p, &in);
@@ -267,7 +310,7 @@ static int retry_tests(void)
 
 int main(void)
 {
-    if (gate_tests() || retry_tests()) {
+    if (gate_tests() || retry_tests() || action_tests()) {
         return 1;
     }
     const uint32_t starts[] = {0U, 123456U, UINT32_MAX - 30000U, UINT32_MAX - 100U};

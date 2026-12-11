@@ -35,6 +35,7 @@ typedef struct {
     bool call_active;  /* HFP call/ring/setup state from the phone */
     uint32_t now_ms;
     bool car_calls;    /* the 32UE forwards car call buttons (call_fwd on) */
+    bool phone_action; /* a car voice-tag action waits for, or just used, the phone's HFP */
 } s31_presence_input_t;
 
 typedef struct {
@@ -48,6 +49,7 @@ typedef struct {
 
     bool in_call;
     bool car_calls;
+    bool phone_action;         /* last input's phone_action */
     bool grace_active;
     bool rearm_pending;        /* HFP dropped mid-call; waiting for a long live mic */
     bool slow_return;          /* repeated idle mic-loss drops; waiting for a steady mic */
@@ -67,6 +69,7 @@ static inline void s31_presence_init(s31_presence_t *p, uint32_t now_ms)
     p->mic_raw_since_ms = now_ms;
     p->in_call = false;
     p->car_calls = false;
+    p->phone_action = false;
     p->grace_active = false;
     p->rearm_pending = false;
     p->slow_return = false;
@@ -131,11 +134,18 @@ static inline uint32_t s31_presence_update(s31_presence_t *p, const s31_presence
 
     s31_presence_debounce(p, in);
     p->car_calls = in->car_calls;
+    bool action_before = p->phone_action;
+    p->phone_action = in->phone_action;
 
     s31_presence_profiles_t base = S31_PRESENCE_NONE;
     if (p->car_present) {
         bool headset = p->mic_live && !p->rearm_pending && !p->slow_return;
         base = headset || in->car_calls ? S31_PRESENCE_A2DP_HFP : S31_PRESENCE_A2DP;
+    }
+    if (in->phone_action) {
+        /* The action came from the car's dial, so the car is there even before car_present
+         * settles: the phone's HFP carries the action to the phone. */
+        base = S31_PRESENCE_A2DP_HFP;
     }
 
     if (in->call_active) {
@@ -178,7 +188,8 @@ static inline uint32_t s31_presence_update(s31_presence_t *p, const s31_presence
             events |= S31_PRESENCE_EV_GRACE_CANCEL;
         }
         if (before == S31_PRESENCE_A2DP_HFP && base == S31_PRESENCE_A2DP && !p->mic_live &&
-            !in->car_calls) {
+            !in->car_calls && !action_before) {
+            /* (Not after an action: its HFP was only borrowed, the mic did not fail.) */
             /* Headset dropped for mic loss outside a call. A second such drop
              * soon after the first means a flaky mic: slow the next return. */
             if (p->idle_dropped && s31_presence_elapsed(p->idle_drop_ms, in->now_ms) <

@@ -104,6 +104,11 @@ enum {
     S31_ALERT_BEEP_DBFS = -12,
     /* A flaky mic in a call must not beep every few seconds: one beep per minute. */
     S31_ALERT_BEEP_MIN_GAP_MS = 60000,
+    /* Car voice-tag phone action: the phone took it (short high) or not (long low). */
+    S31_ACTION_OK_BEEP_HZ = 1320,
+    S31_ACTION_OK_BEEP_MS = 150,
+    S31_ACTION_FAIL_BEEP_HZ = 330,
+    S31_ACTION_FAIL_BEEP_MS = 700,
 };
 
 #define S31_BT_DEVICE_NAME "LarkBridge"
