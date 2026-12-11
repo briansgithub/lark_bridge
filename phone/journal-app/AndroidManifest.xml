@@ -53,6 +53,7 @@
                 <action android:name="dev.larkbridge.journal.STATUS" />
                 <action android:name="dev.larkbridge.journal.FLUSH" />
                 <action android:name="dev.larkbridge.journal.TRANSCRIBE" />
+                <action android:name="dev.larkbridge.journal.CONFIG" />
             </intent-filter>
         </receiver>
 

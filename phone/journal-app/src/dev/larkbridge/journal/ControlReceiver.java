@@ -8,9 +8,24 @@ import java.io.File;
 
 /**
  * adb test hooks (DUMP-protected): SIM --ei action N (as if the bridge sent it), STATUS, FLUSH,
- * TRANSCRIBE --es file NAME [--ei variant N] (a WAV in the app's journal folder). Output: logcat -s LBJournal.
+ * CONFIG --es url U --es token T, TRANSCRIBE --es file NAME [--ei variant N] (a WAV in the app's journal folder). Output: logcat -s LBJournal.
  */
 public final class ControlReceiver extends BroadcastReceiver {
+    /** CONFIG [--es url https://script.google.com/.../exec] [--es token HEX]: the Apps Script
+     *  web app and its shared token, for a setup run without the phone's screen. Neither value
+     *  is logged. Then sends any queued entries. */
+    private static void config(Context ctx, JournalService s, String url, String token) {
+        boolean urlOk = url != null && url.matches("https://script\\.google\\.com/macros/s/[A-Za-z0-9_-]+/exec");
+        boolean tokenOk = token != null && token.matches("[0-9a-f]{32,64}");
+        android.content.SharedPreferences.Editor e = J.prefs(ctx).edit();
+        if (urlOk) e.putString("url", url);
+        if (tokenOk) e.putString("token", token);
+        e.apply();
+        J.log("config", "url_set", urlOk, "url_given", url != null, "token_set", tokenOk,
+                "token_given", token != null);
+        if (urlOk) s.flush();
+    }
+
     @Override
     public void onReceive(Context ctx, Intent intent) {
         J.init(ctx);
@@ -26,6 +41,8 @@ public final class ControlReceiver extends BroadcastReceiver {
             J.log("status", "status", s.status());
         } else if (a.endsWith(".FLUSH")) {
             s.flush();
+        } else if (a.endsWith(".CONFIG")) {
+            config(ctx, s, intent.getStringExtra("url"), intent.getStringExtra("token"));
         } else if (a.endsWith(".TRANSCRIBE")) {
             String name = intent.getStringExtra("file");
             if (name == null || name.contains("/")) return;

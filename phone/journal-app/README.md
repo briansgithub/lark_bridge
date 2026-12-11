@@ -44,6 +44,7 @@ Keep the token and URL private (they allow appending to the Doc).
     am broadcast -n dev.larkbridge.journal/.ControlReceiver -a dev.larkbridge.journal.SIM --ei action 4
     am broadcast -n dev.larkbridge.journal/.ControlReceiver -a dev.larkbridge.journal.STATUS
     am broadcast -n dev.larkbridge.journal/.ControlReceiver -a dev.larkbridge.journal.FLUSH
+    am broadcast -n dev.larkbridge.journal/.ControlReceiver -a dev.larkbridge.journal.CONFIG --es url URL --es token HEX
     am broadcast -n dev.larkbridge.journal/.ControlReceiver -a dev.larkbridge.journal.TRANSCRIBE --es file X.wav
 
 Logs: `adb logcat -s LBJournal` (JSON lines; also `files/journal.log`).
