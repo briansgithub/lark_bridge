@@ -78,8 +78,10 @@ final class Uploader {
         for (String line : lines) {
             try {
                 JSONObject entry = new JSONObject(line);
-                JSONObject body = new JSONObject(line);
+                /* The web app's contract (apps-script/Code.gs): {token, entry: {id, ts, text, ...}}. */
+                JSONObject body = new JSONObject();
                 body.put("token", J.token(ctx));
+                body.put("entry", entry);
                 JSONObject answer = post(url, body.toString());
                 if (!answer.optBoolean("ok")) {
                     J.log("upload_refused", "id", entry.optString("id"), "error", answer.optString("error"));
