@@ -42,9 +42,16 @@ its foreground service (the service must be started from the app to get micropho
 ## Google Doc setup
 
 1. script.google.com: New project, paste `apps-script/Code.gs`.
-2. Project Settings, Script Properties: `TOKEN` = the token from the app's "Copy token" button.
-3. Deploy, New deployment, Web app: execute as Me, access Anyone. Copy the `/exec` URL.
-4. Paste the URL in the app and tap Save URL. Queued entries are sent at once.
+2. Project Settings, Script Properties: `TOKEN` = the token from the app's **Copy** button.
+   Optional Script Properties:
+   - `ORDER`: `newest` (default, newest entries at top) or `oldest` (chronological)
+   - `TIME_FORMAT`: `12h` (default) or `24h`
+   - `GEMINI_API_KEY`: Google AI Studio key for optional cleanup, short titles, and extracted `☐` action items (gracefully falls back to raw transcript on error)
+   - `GEMINI_MODEL`: default `gemini-2.5-flash`; `KEEP_RAW=true` tucks the raw transcript underneath
+3. Deploy, New deployment (or Manage deployments → Edit → New version), Web app: execute as Me, access Anyone. Copy the `/exec` URL.
+4. Paste the URL in the app and tap Save. Queued entries are sent at once.
+
+Entries are grouped under `Heading 1` months and `Heading 2` days (populating Google Docs' outline), with bold colored timestamps, duration tags, spoken `"new paragraph"` breaks, `"todo / reminder / note to self"` highlighting, and italic red callouts for failed transcriptions. To convert older plain `YYYY-MM-DD HH:MM — text` lines once, run `reformatLegacyEntries()` from the Apps Script editor.
 
 The first entry creates the Doc "LarkBridge Journal" in your Drive. Retries never duplicate a line.
 Keep the token and URL private (they allow appending to the Doc).
