@@ -31,6 +31,14 @@ public final class ControlReceiver extends BroadcastReceiver {
         J.init(ctx);
         JournalService s = JournalService.instance;
         String a = String.valueOf(intent.getAction());
+        if (a.endsWith(".SYNC_CONTACTS")) { /* needs no service (e.g. right after an install) */
+            final PendingResult pr = goAsync();
+            new Thread(() -> {
+                J.log("contacts_sync_result", "result", ContactsSync.run(ctx));
+                pr.finish();
+            }, "contacts-sync").start();
+            return;
+        }
         if (s == null) {
             J.log("control_no_service", "cmd", a);
             return;
@@ -53,12 +61,6 @@ public final class ControlReceiver extends BroadcastReceiver {
                 CommandMap.putSpec(ctx, tasks);
                 J.log("config_tasks", "tasks", tasks);
             }
-        } else if (a.endsWith(".SYNC_CONTACTS")) {
-            final PendingResult pr = goAsync();
-            new Thread(() -> {
-                J.log("contacts_sync_result", "result", ContactsSync.run(ctx));
-                pr.finish();
-            }, "contacts-sync").start();
         } else if (a.endsWith(".TRANSCRIBE")) {
             String name = intent.getStringExtra("file");
             if (name == null || name.contains("/")) return;
