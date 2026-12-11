@@ -7,6 +7,7 @@ import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Intent;
 import android.content.pm.PackageManager;
+import android.content.res.ColorStateList;
 import android.graphics.Color;
 import android.net.Uri;
 import android.text.InputType;
@@ -15,28 +16,18 @@ import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.FrameLayout;
-import android.widget.HorizontalScrollView;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 
-import org.json.JSONObject;
-
-import java.io.BufferedReader;
-import java.io.File;
-import java.io.FileInputStream;
-import java.io.InputStreamReader;
-import java.nio.charset.StandardCharsets;
-import java.text.SimpleDateFormat;
 import java.util.ArrayList;
-import java.util.Date;
 import java.util.List;
 import java.util.Locale;
 
 /**
- * Pixel-Recorder-inspired Journal tab: live bridge & recording state, 10 s test countdown,
- * quick jump into Car Commands, clean Google Doc sync sheet, and recent bridge activity.
+ * Clean, minimal Journal dashboard matching the original app's core priorities:
+ * bridge/recording status, 10 s test journal, Car commands shortcut, and Google Doc sync.
  */
 final class JournalView {
     interface Host {
@@ -59,22 +50,16 @@ final class JournalView {
     private TextView heroTitle;
     private TextView heroSubtitle;
     private TextView metricQueued;
-    private TextView metricQueuedSub;
     private TextView metricLast;
     private TextView metricDoc;
     private LinearLayout heroActions;
 
-    private TextView cmdsCountBadge;
-    private LinearLayout cmdsPreviewRow;
+    private TextView cmdsSub;
 
     private TextView urlSub;
     private TextView tokenSub;
     private LinearLayout docRow;
     private View docRowDivider;
-    private TextView docSub;
-
-    private LinearLayout activityCard;
-    private LinearLayout activityRows;
 
     private long testEndAtMs;
     private final Runnable stopTest = () -> {
@@ -99,16 +84,14 @@ final class JournalView {
         scroll.setOverScrollMode(View.OVER_SCROLL_IF_CONTENT_SCROLLS);
         LinearLayout content = new LinearLayout(act);
         content.setOrientation(LinearLayout.VERTICAL);
-        content.setPadding(Ui.dp(act, 16), Ui.dp(act, 4), Ui.dp(act, 16), Ui.dp(act, 28));
+        content.setPadding(Ui.dp(act, 16), Ui.dp(act, 6), Ui.dp(act, 16), Ui.dp(act, 24));
 
         content.addView(buildPermissionBanner());
         content.addView(buildHeroCard());
         content.addView(Ui.spacer(act, 14));
-        content.addView(buildCommandsCard());
+        content.addView(buildCommandsRow());
         content.addView(Ui.spacer(act, 14));
-        content.addView(buildSyncSettingsCard());
-        content.addView(Ui.spacer(act, 14));
-        content.addView(buildActivityCard());
+        content.addView(buildSyncCard());
 
         scroll.addView(content, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
@@ -120,7 +103,8 @@ final class JournalView {
 
     boolean isLiveTicking() {
         JournalService s = JournalService.instance;
-        return (s != null && (s.isRecording() || s.transcribingCount() > 0)) || testEndAtMs > System.currentTimeMillis();
+        return (s != null && (s.isRecording() || s.transcribingCount() > 0))
+                || testEndAtMs > System.currentTimeMillis();
     }
 
     // ---------------------------------------------------------------- top bar
@@ -129,15 +113,14 @@ final class JournalView {
         LinearLayout bar = new LinearLayout(act);
         bar.setOrientation(LinearLayout.HORIZONTAL);
         bar.setGravity(Gravity.CENTER_VERTICAL);
-        bar.setPadding(Ui.dp(act, 18), Ui.dp(act, 10), Ui.dp(act, 12), Ui.dp(act, 10));
+        bar.setPadding(Ui.dp(act, 18), Ui.dp(act, 10), Ui.dp(act, 10), Ui.dp(act, 10));
 
-        // Rounded brand emblem
         FrameLayout mark = new FrameLayout(act);
-        int msz = Ui.dp(act, 36);
+        int msz = Ui.dp(act, 34);
         LinearLayout.LayoutParams mlp = new LinearLayout.LayoutParams(msz, msz);
         mlp.rightMargin = Ui.dp(act, 12);
         mark.setClipToOutline(true);
-        mark.setBackground(Ui.roundBg(act, Color.TRANSPARENT, 11f));
+        mark.setBackground(Ui.roundBg(act, Color.TRANSPARENT, 10f));
         ImageView iv = new ImageView(act);
         iv.setImageDrawable(Ui.appMarkDrawable(act));
         iv.setScaleType(ImageView.ScaleType.CENTER_CROP);
@@ -156,11 +139,11 @@ final class JournalView {
         bar.addView(statusBadge, blp);
 
         bar.addView(Ui.iconButton(act, p, R.drawable.ic_refresh, p.onSurfaceVariant,
-                Color.TRANSPARENT, "Refresh status", v -> {
+                Color.TRANSPARENT, "Refresh", v -> {
                     JournalService s = JournalService.instance;
                     if (s != null) s.flush();
                     refresh();
-                    host.showToast("Status refreshed");
+                    host.showToast("Refreshed");
                 }));
         return bar;
     }
@@ -169,33 +152,32 @@ final class JournalView {
 
     private View buildPermissionBanner() {
         permBanner = new LinearLayout(act);
-        permBanner.setOrientation(LinearLayout.VERTICAL);
+        permBanner.setOrientation(LinearLayout.HORIZONTAL);
+        permBanner.setGravity(Gravity.CENTER_VERTICAL);
         permBanner.setBackground(Ui.roundStrokeBg(act, p.statusWarnContainer,
-                Ui.withAlpha(p.statusWarn, 90), 1f, 20f));
-        permBanner.setPadding(Ui.dp(act, 16), Ui.dp(act, 14), Ui.dp(act, 16), Ui.dp(act, 14));
+                Ui.withAlpha(p.statusWarn, 90), 1f, 18f));
+        permBanner.setPadding(Ui.dp(act, 14), Ui.dp(act, 12), Ui.dp(act, 12), Ui.dp(act, 12));
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         lp.bottomMargin = Ui.dp(act, 14);
         permBanner.setLayoutParams(lp);
 
-        LinearLayout row = new LinearLayout(act);
-        row.setOrientation(LinearLayout.HORIZONTAL);
-        row.setGravity(Gravity.CENTER_VERTICAL);
         ImageView warn = Ui.icon(act, R.drawable.ic_warning, 20, p.statusWarn);
-        ((LinearLayout.LayoutParams) warn.getLayoutParams()).rightMargin = Ui.dp(act, 10);
-        row.addView(warn);
-        row.addView(Ui.text(act, "Permissions needed", 15f, p.statusWarn, Ui.SANS_MEDIUM));
-        permBanner.addView(row);
+        ((LinearLayout.LayoutParams) warn.getLayoutParams()).rightMargin = Ui.dp(act, 12);
+        permBanner.addView(warn);
 
-        permSummary = Ui.text(act, "", 13f, p.onSurface, Ui.SANS);
-        permSummary.setPadding(0, Ui.dp(act, 6), 0, Ui.dp(act, 12));
-        permBanner.addView(permSummary);
+        LinearLayout textCol = new LinearLayout(act);
+        textCol.setOrientation(LinearLayout.VERTICAL);
+        textCol.addView(Ui.text(act, "Permissions needed", 14f, p.statusWarn, Ui.SANS_MEDIUM));
+        permSummary = Ui.text(act, "", 12.5f, p.onSurface, Ui.SANS);
+        textCol.addView(permSummary);
+        LinearLayout.LayoutParams tclp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        tclp.rightMargin = Ui.dp(act, 10);
+        permBanner.addView(textCol, tclp);
 
-        LinearLayout btn = Ui.pillButton(act, "Allow permissions", 0, p.statusWarn,
-                p.dark ? Color.parseColor("#1D1B16") : Color.WHITE, 0, p.ripple, 40,
-                v -> host.requestCorePermissions());
-        permBanner.addView(btn, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        permBanner.addView(Ui.pillButton(act, "Allow", 0, p.statusWarn,
+                p.dark ? Color.parseColor("#1D1B16") : Color.WHITE, 0, p.ripple, 38,
+                v -> host.requestCorePermissions()));
         permBanner.setVisibility(View.GONE);
         return permBanner;
     }
@@ -211,24 +193,22 @@ final class JournalView {
         top.setGravity(Gravity.CENTER_VERTICAL);
 
         heroIconWrap = new FrameLayout(act);
-        int isz = Ui.dp(act, 50);
+        int isz = Ui.dp(act, 48);
         LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(isz, isz);
         ilp.rightMargin = Ui.dp(act, 14);
-        heroIconWrap.setBackground(Ui.roundBg(act, p.primaryContainer, 16f));
+        heroIconWrap.setBackground(Ui.roundBg(act, p.primaryContainer, 15f));
         heroIcon = new ImageView(act);
         heroIcon.setImageResource(R.drawable.ic_mic);
-        heroIcon.setImageTintList(android.content.res.ColorStateList.valueOf(p.onPrimaryContainer));
-        heroIconWrap.addView(heroIcon, new FrameLayout.LayoutParams(Ui.dp(act, 24), Ui.dp(act, 24), Gravity.CENTER));
+        heroIcon.setImageTintList(ColorStateList.valueOf(p.onPrimaryContainer));
+        heroIconWrap.addView(heroIcon, new FrameLayout.LayoutParams(Ui.dp(act, 23), Ui.dp(act, 23), Gravity.CENTER));
         top.addView(heroIconWrap, ilp);
 
         LinearLayout titles = new LinearLayout(act);
         titles.setOrientation(LinearLayout.VERTICAL);
-        heroTitle = Ui.text(act, "Listening for car bridge", 17.5f, p.onSurface, Ui.SANS_MEDIUM);
-        heroSubtitle = Ui.text(act, "Say \"Journal\" (" + CommandMap.formatShortPhone(J.ACTION_JOURNAL)
-                + ") in the car, speak after the beep, then hang up.",
+        heroTitle = Ui.text(act, "Voice journal", 17.5f, p.onSurface, Ui.SANS_MEDIUM);
+        heroSubtitle = Ui.text(act, CommandMap.formatShortPhone(J.ACTION_JOURNAL) + " · Listening",
                 13f, p.onSurfaceVariant, Ui.SANS);
-        heroSubtitle.setLineSpacing(Ui.dpf(act, 2), 1f);
-        heroSubtitle.setPadding(0, Ui.dp(act, 3), 0, 0);
+        heroSubtitle.setPadding(0, Ui.dp(act, 2), 0, 0);
         titles.addView(heroTitle);
         titles.addView(heroSubtitle);
         top.addView(titles, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
@@ -236,29 +216,27 @@ final class JournalView {
 
         heroCard.addView(Ui.spacer(act, 16));
         heroCard.addView(Ui.divider(act, p));
-        heroCard.addView(Ui.spacer(act, 14));
+        heroCard.addView(Ui.spacer(act, 12));
 
-        // 3-column metrics strip
         LinearLayout metrics = new LinearLayout(act);
         metrics.setOrientation(LinearLayout.HORIZONTAL);
         metrics.setWeightSum(3f);
 
         LinearLayout m1 = metricCell("0", "Queued");
         metricQueued = (TextView) m1.getChildAt(0);
-        metricQueuedSub = (TextView) m1.getChildAt(1);
         m1.setBackground(Ui.ripple(act, Color.TRANSPARENT, p.ripple, 12f));
         m1.setOnClickListener(v -> {
             JournalService s = JournalService.instance;
             if (s != null) {
                 s.flush();
-                host.showToast(s.pendingUploads() > 0 ? "Uploading queued notes…" : "Queue is empty");
+                host.showToast(s.pendingUploads() > 0 ? "Uploading…" : "Queue empty");
             }
         });
 
-        LinearLayout m2 = metricCell("None yet", "Last note");
+        LinearLayout m2 = metricCell("None", "Last");
         metricLast = (TextView) m2.getChildAt(0);
 
-        LinearLayout m3 = metricCell("Not set", "Google Doc");
+        LinearLayout m3 = metricCell("Not set", "Doc");
         metricDoc = (TextView) m3.getChildAt(0);
         m3.setBackground(Ui.ripple(act, Color.TRANSPARENT, p.ripple, 12f));
         m3.setOnClickListener(v -> openUrlSheet());
@@ -268,7 +246,7 @@ final class JournalView {
         metrics.addView(m3, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         heroCard.addView(metrics);
 
-        heroCard.addView(Ui.spacer(act, 16));
+        heroCard.addView(Ui.spacer(act, 14));
 
         heroActions = new LinearLayout(act);
         heroActions.setOrientation(LinearLayout.HORIZONTAL);
@@ -281,7 +259,7 @@ final class JournalView {
     private LinearLayout metricCell(String val, String label) {
         LinearLayout col = new LinearLayout(act);
         col.setOrientation(LinearLayout.VERTICAL);
-        col.setPadding(Ui.dp(act, 6), Ui.dp(act, 4), Ui.dp(act, 6), Ui.dp(act, 4));
+        col.setPadding(Ui.dp(act, 4), Ui.dp(act, 4), Ui.dp(act, 4), Ui.dp(act, 4));
         TextView v = Ui.text(act, val, 14.5f, p.onSurface, Ui.SANS_MEDIUM);
         v.setSingleLine(true);
         v.setEllipsize(TextUtils.TruncateAt.END);
@@ -292,14 +270,15 @@ final class JournalView {
         return col;
     }
 
-    // ---------------------------------------------------------------- car commands bridge card
+    // ---------------------------------------------------------------- car commands shortcut
 
-    private View buildCommandsCard() {
+    private View buildCommandsRow() {
         LinearLayout card = new LinearLayout(act);
-        card.setOrientation(LinearLayout.VERTICAL);
-        card.setBackground(Ui.rippleStroke(act, p.surfaceContainer,
-                Ui.withAlpha(p.outlineVariant, p.dark ? 75 : 95), 0.75f, p.ripple, 22f));
-        card.setPadding(Ui.dp(act, 18), Ui.dp(act, 16), Ui.dp(act, 14), Ui.dp(act, 16));
+        card.setOrientation(LinearLayout.HORIZONTAL);
+        card.setGravity(Gravity.CENTER_VERTICAL);
+        card.setBackground(Ui.rippleStroke(act, p.surfaceLow,
+                Ui.withAlpha(p.outlineVariant, p.dark ? 75 : 95), 0.75f, p.ripple, 20f));
+        card.setPadding(Ui.dp(act, 16), Ui.dp(act, 15), Ui.dp(act, 14), Ui.dp(act, 15));
         card.setClickable(true);
         card.setFocusable(true);
         card.setOnClickListener(v -> {
@@ -307,93 +286,58 @@ final class JournalView {
             host.openCommandsTab();
         });
 
-        LinearLayout header = new LinearLayout(act);
-        header.setOrientation(LinearLayout.HORIZONTAL);
-        header.setGravity(Gravity.CENTER_VERTICAL);
-
         FrameLayout icWrap = new FrameLayout(act);
         int sz = Ui.dp(act, 40);
         LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(sz, sz);
-        ilp.rightMargin = Ui.dp(act, 12);
+        ilp.rightMargin = Ui.dp(act, 14);
         icWrap.setBackground(Ui.roundBg(act, p.secondaryContainer, 13f));
         icWrap.addView(Ui.icon(act, R.drawable.ic_car, 20, p.onSecondaryContainer),
                 new FrameLayout.LayoutParams(Ui.dp(act, 20), Ui.dp(act, 20), Gravity.CENTER));
-        header.addView(icWrap, ilp);
+        card.addView(icWrap, ilp);
 
         LinearLayout titles = new LinearLayout(act);
         titles.setOrientation(LinearLayout.VERTICAL);
-        titles.addView(Ui.text(act, "Car voice commands", 16f, p.onSurface, Ui.SANS_MEDIUM));
-        TextView sub = Ui.text(act, "(" + CommandMap.areaCode(act) + ") 555-0100 – 0199", 12.5f,
-                p.onSurfaceVariant, Ui.MONO);
-        sub.setTag("area_sub");
-        sub.setPadding(0, Ui.dp(act, 2), 0, 0);
-        titles.addView(sub);
-        header.addView(titles, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        titles.addView(Ui.text(act, "Car commands", 15.5f, p.onSurface, Ui.SANS_MEDIUM));
+        cmdsSub = Ui.text(act, "", 12.5f, p.onSurfaceVariant, Ui.SANS);
+        cmdsSub.setPadding(0, Ui.dp(act, 2), 0, 0);
+        titles.addView(cmdsSub);
+        card.addView(titles, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-        cmdsCountBadge = Ui.pillBadge(act, "10 active", p.onPrimaryContainer, p.primaryContainer);
-        header.addView(cmdsCountBadge);
-
-        ImageView chev = Ui.icon(act, R.drawable.ic_chevron_right, 20, p.onSurfaceVariant);
-        ((LinearLayout.LayoutParams) chev.getLayoutParams()).leftMargin = Ui.dp(act, 4);
-        header.addView(chev);
-        card.addView(header);
-
-        HorizontalScrollView hsv = new HorizontalScrollView(act);
-        hsv.setHorizontalScrollBarEnabled(false);
-        hsv.setPadding(0, Ui.dp(act, 12), 0, 0);
-        cmdsPreviewRow = new LinearLayout(act);
-        cmdsPreviewRow.setOrientation(LinearLayout.HORIZONTAL);
-        hsv.addView(cmdsPreviewRow);
-        card.addView(hsv);
-
+        card.addView(Ui.icon(act, R.drawable.ic_chevron_right, 20, p.onSurfaceVariant));
         return card;
     }
 
-    // ---------------------------------------------------------------- Google Doc settings card
+    // ---------------------------------------------------------------- Google Doc sync card
 
-    private View buildSyncSettingsCard() {
-        LinearLayout outer = new LinearLayout(act);
-        outer.setOrientation(LinearLayout.VERTICAL);
+    private View buildSyncCard() {
+        LinearLayout card = Ui.card(act, p, p.surfaceLow, 20f);
 
-        TextView section = Ui.text(act, "GOOGLE DOC SYNC", 11.5f, p.onSurfaceVariant, Ui.SANS_MEDIUM);
-        section.setLetterSpacing(0.08f);
-        section.setPadding(Ui.dp(act, 8), 0, 0, Ui.dp(act, 8));
-        outer.addView(section);
-
-        LinearLayout card = Ui.card(act, p, p.surfaceLow, 22f);
-
-        // Row 1: Apps Script URL
-        LinearLayout urlRow = settingsRow(R.drawable.ic_link, "Apps Script web app", "Not configured",
+        LinearLayout urlRow = settingsRow(R.drawable.ic_link, "Web app URL", "Not set",
                 Ui.icon(act, R.drawable.ic_chevron_right, 20, p.onSurfaceVariant), v -> openUrlSheet());
         urlSub = (TextView) urlRow.findViewWithTag("sub");
         card.addView(urlRow);
 
         card.addView(insetDivider());
 
-        // Row 2: Token copy
         LinearLayout copyPill = Ui.pillButton(act, "Copy", R.drawable.ic_copy,
-                p.surfaceHigh, p.onSurface, 0, p.ripple, 36, v -> copyToken());
-        LinearLayout tokenRow = settingsRow(R.drawable.ic_lock, "Script token", "Tap Copy for Apps Script",
-                copyPill, v -> copyToken());
+                p.surfaceHigh, p.onSurface, 0, p.ripple, 34, v -> copyToken());
+        LinearLayout tokenRow = settingsRow(R.drawable.ic_lock, "Token", "", copyPill, v -> copyToken());
         tokenSub = (TextView) tokenRow.findViewWithTag("sub");
         card.addView(tokenRow);
 
-        // Row 3: Open Google Doc (when known)
         docRowDivider = insetDivider();
         card.addView(docRowDivider);
-        docRow = settingsRow(R.drawable.ic_doc, "LarkBridge Journal Doc", "Open in Google Docs",
-                Ui.icon(act, R.drawable.ic_open_new, 19, p.primary), v -> openJournalDoc());
-        docSub = (TextView) docRow.findViewWithTag("sub");
+        docRow = settingsRow(R.drawable.ic_doc, "Google Doc", "Open",
+                Ui.icon(act, R.drawable.ic_open_new, 18, p.primary), v -> openJournalDoc());
         card.addView(docRow);
 
-        outer.addView(card);
-        return outer;
+        return card;
     }
 
     private View insetDivider() {
         View d = Ui.divider(act, p);
         LinearLayout.LayoutParams lp = (LinearLayout.LayoutParams) d.getLayoutParams();
-        lp.leftMargin = Ui.dp(act, 56);
+        lp.leftMargin = Ui.dp(act, 54);
         lp.rightMargin = Ui.dp(act, 16);
         return d;
     }
@@ -404,7 +348,7 @@ final class JournalView {
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
         row.setBackground(Ui.ripple(act, Color.TRANSPARENT, p.ripple, 0f));
-        row.setPadding(Ui.dp(act, 16), Ui.dp(act, 14), Ui.dp(act, 14), Ui.dp(act, 14));
+        row.setPadding(Ui.dp(act, 16), Ui.dp(act, 13), Ui.dp(act, 14), Ui.dp(act, 13));
         row.setClickable(true);
         row.setFocusable(true);
         row.setOnClickListener(v -> {
@@ -412,7 +356,7 @@ final class JournalView {
             onClick.onClick(v);
         });
 
-        ImageView iv = Ui.icon(act, iconRes, 21, p.onSurfaceVariant);
+        ImageView iv = Ui.icon(act, iconRes, 20, p.onSurfaceVariant);
         ((LinearLayout.LayoutParams) iv.getLayoutParams()).rightMargin = Ui.dp(act, 16);
         row.addView(iv);
 
@@ -423,7 +367,7 @@ final class JournalView {
         subTv.setTag("sub");
         subTv.setSingleLine(true);
         subTv.setEllipsize(TextUtils.TruncateAt.MIDDLE);
-        subTv.setPadding(0, Ui.dp(act, 2), 0, 0);
+        subTv.setPadding(0, Ui.dp(act, 1), 0, 0);
         textCol.addView(subTv);
         row.addView(textCol, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
@@ -437,66 +381,41 @@ final class JournalView {
         return row;
     }
 
-    // ---------------------------------------------------------------- recent activity card
-
-    private View buildActivityCard() {
-        activityCard = new LinearLayout(act);
-        activityCard.setOrientation(LinearLayout.VERTICAL);
-
-        TextView section = Ui.text(act, "RECENT ACTIVITY", 11.5f, p.onSurfaceVariant, Ui.SANS_MEDIUM);
-        section.setLetterSpacing(0.08f);
-        section.setPadding(Ui.dp(act, 8), 0, 0, Ui.dp(act, 8));
-        activityCard.addView(section);
-
-        activityRows = Ui.card(act, p, p.surfaceLow, 22f);
-        activityRows.setPadding(Ui.dp(act, 16), Ui.dp(act, 10), Ui.dp(act, 16), Ui.dp(act, 10));
-        activityCard.addView(activityRows);
-        return activityCard;
-    }
-
     // ---------------------------------------------------------------- URL edit sheet
 
     private void openUrlSheet() {
         LinearLayout body = new LinearLayout(act);
         body.setOrientation(LinearLayout.VERTICAL);
-        body.setPadding(Ui.dp(act, 22), Ui.dp(act, 16), Ui.dp(act, 22), Ui.dp(act, 12));
+        body.setPadding(Ui.dp(act, 20), Ui.dp(act, 16), Ui.dp(act, 20), Ui.dp(act, 12));
 
         Ui.InputField urlInput = Ui.outlinedInput(act, p,
-                "Apps Script web app URL",
-                "https://script.google.com/macros/s/…/exec",
-                J.url(act),
-                InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
+                "Apps Script URL", "https://script.google.com/macros/s/…/exec",
+                J.url(act), InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
         urlInput.edit.setSingleLine(false);
         urlInput.edit.setMaxLines(3);
-        urlInput.helper.setText("Deploy apps-script/Code.gs as a Web app (Execute as Me, Access: Anyone) and paste the /exec URL here.");
-        urlInput.helper.setVisibility(View.VISIBLE);
         body.addView(urlInput.container);
-
         body.addView(Ui.spacer(act, 16));
 
         LinearLayout actions = new LinearLayout(act);
         actions.setOrientation(LinearLayout.HORIZONTAL);
         actions.setGravity(Gravity.CENTER_VERTICAL);
-
-        LinearLayout pasteBtn = Ui.outlinedButton(act, p, "Paste", R.drawable.ic_copy, v -> {
+        actions.addView(Ui.outlinedButton(act, p, "Paste", R.drawable.ic_copy, v -> {
             ClipboardManager cm = act.getSystemService(ClipboardManager.class);
             if (cm != null && cm.hasPrimaryClip() && cm.getPrimaryClip() != null
                     && cm.getPrimaryClip().getItemCount() > 0) {
                 CharSequence cs = cm.getPrimaryClip().getItemAt(0).coerceToText(act);
                 if (cs != null) urlInput.edit.setText(cs.toString().trim());
             }
-        });
-        actions.addView(pasteBtn);
-
-        View flex = new View(act);
-        actions.addView(flex, new LinearLayout.LayoutParams(0, 1, 1f));
+        }));
+        actions.addView(new View(act), new LinearLayout.LayoutParams(0, 1, 1f));
 
         final Dialog[] dlgRef = new Dialog[1];
-        LinearLayout saveBtn = Ui.filledButton(act, p, "Save & flush", R.drawable.ic_check, v -> {
+        actions.addView(Ui.filledButton(act, p, "Save", R.drawable.ic_check, v -> {
             String raw = urlInput.edit.getText().toString().trim();
             if (!raw.isEmpty() && !raw.startsWith("https://")) {
-                urlInput.helper.setText("URL should start with https://");
+                urlInput.helper.setText("Must start with https://");
                 urlInput.helper.setTextColor(p.error);
+                urlInput.helper.setVisibility(View.VISIBLE);
                 return;
             }
             J.prefs(act).edit().putString("url", raw).apply();
@@ -504,13 +423,11 @@ final class JournalView {
             if (s != null) s.flush();
             if (dlgRef[0] != null) dlgRef[0].dismiss();
             refresh();
-            host.showToast(raw.isEmpty() ? "Web app URL cleared" : "Web app URL saved");
-        });
-        actions.addView(saveBtn);
+            host.showToast(raw.isEmpty() ? "URL cleared" : "Saved");
+        }));
         body.addView(actions);
 
-        dlgRef[0] = Ui.showBottomSheet(act, "Google Doc sync",
-                "Entries queue offline and upload automatically", body, true);
+        dlgRef[0] = Ui.showBottomSheet(act, "Web app URL", null, body, true);
     }
 
     private void copyToken() {
@@ -518,7 +435,7 @@ final class JournalView {
         if (cm != null) {
             cm.setPrimaryClip(ClipData.newPlainText("LarkBridge journal token", J.token(act)));
         }
-        host.showToast("Script token copied to clipboard");
+        host.showToast("Token copied");
     }
 
     private void openJournalDoc() {
@@ -528,28 +445,26 @@ final class JournalView {
             act.startActivity(new Intent(Intent.ACTION_VIEW,
                     Uri.parse("https://docs.google.com/document/d/" + doc)));
         } catch (Exception e) {
-            host.showToast("Couldn't open Google Docs");
+            host.showToast("Couldn't open Docs");
         }
     }
 
-    // ---------------------------------------------------------------- refresh state
+    // ---------------------------------------------------------------- refresh
 
     void refresh() {
-        // Permissions check
         List<String> missing = new ArrayList<>();
         if (act.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-            missing.add("Microphone");
+            missing.add("Mic");
         }
         if (act.checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED) {
-            missing.add("Nearby Bluetooth devices");
+            missing.add("Bluetooth");
         }
         if (act.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
             missing.add("Notifications");
         }
         if (!missing.isEmpty()) {
             permBanner.setVisibility(View.VISIBLE);
-            permSummary.setText("Required for car Bluetooth audio and background recording: "
-                    + TextUtils.join(", ", missing) + ".");
+            permSummary.setText(TextUtils.join(" · ", missing));
         } else {
             permBanner.setVisibility(View.GONE);
         }
@@ -567,11 +482,11 @@ final class JournalView {
             statusBadge.setBackground(Ui.roundBg(act, p.statusWarnContainer, 12f));
             heroCard.setBackground(Ui.roundStrokeBg(act, p.surfaceContainer,
                     Ui.withAlpha(p.outlineVariant, 90), 0.75f, 24f));
-            heroIconWrap.setBackground(Ui.roundBg(act, p.statusWarnContainer, 16f));
+            heroIconWrap.setBackground(Ui.roundBg(act, p.statusWarnContainer, 15f));
             heroIcon.setImageResource(R.drawable.ic_warning);
-            heroIcon.setImageTintList(android.content.res.ColorStateList.valueOf(p.statusWarn));
-            heroTitle.setText("Service waiting for permissions");
-            heroSubtitle.setText("Allow microphone and Bluetooth access so LarkBridge can listen for car tags.");
+            heroIcon.setImageTintList(ColorStateList.valueOf(p.statusWarn));
+            heroTitle.setText("Service stopped");
+            heroSubtitle.setText("Allow permissions to listen for bridge");
         } else if (recording) {
             long sec = s.recordingSeconds();
             String mmss = String.format(Locale.US, "%02d:%02d", sec / 60, sec % 60);
@@ -580,69 +495,62 @@ final class JournalView {
             statusBadge.setBackground(Ui.roundBg(act, p.errorContainer, 12f));
             heroCard.setBackground(Ui.roundStrokeBg(act, p.errorContainer,
                     Ui.withAlpha(p.error, 120), 1f, 24f));
-            heroIconWrap.setBackground(Ui.roundBg(act, p.error, 16f));
+            heroIconWrap.setBackground(Ui.roundBg(act, p.error, 15f));
             heroIcon.setImageResource(R.drawable.ic_mic);
-            heroIcon.setImageTintList(android.content.res.ColorStateList.valueOf(p.onError));
+            heroIcon.setImageTintList(ColorStateList.valueOf(p.onError));
             heroTitle.setText("Recording · " + mmss);
-            heroSubtitle.setText(s.isRecorderRouted()
-                    ? "Bluetooth SCO audio active. Hang up or tap Stop when finished."
-                    : "Connecting Bluetooth SCO audio link to the bridge…");
+            heroSubtitle.setText(s.isRecorderRouted() ? "Bluetooth SCO active" : "Connecting SCO…");
         } else if (transcribing > 0) {
             statusBadge.setText("Transcribing");
             statusBadge.setTextColor(p.statusWarn);
             statusBadge.setBackground(Ui.roundBg(act, p.statusWarnContainer, 12f));
             heroCard.setBackground(Ui.roundStrokeBg(act, p.surfaceContainer,
                     Ui.withAlpha(p.outlineVariant, 90), 0.75f, 24f));
-            heroIconWrap.setBackground(Ui.roundBg(act, p.tertiaryContainer, 16f));
+            heroIconWrap.setBackground(Ui.roundBg(act, p.tertiaryContainer, 15f));
             heroIcon.setImageResource(R.drawable.ic_mic);
-            heroIcon.setImageTintList(android.content.res.ColorStateList.valueOf(p.onTertiaryContainer));
-            heroTitle.setText("Transcribing note…");
-            heroSubtitle.setText("Running on-device speech recognition in real time.");
+            heroIcon.setImageTintList(ColorStateList.valueOf(p.onTertiaryContainer));
+            heroTitle.setText("Transcribing…");
+            heroSubtitle.setText("On-device speech recognition");
         } else {
             statusBadge.setText("Ready");
             statusBadge.setTextColor(p.statusOk);
             statusBadge.setBackground(Ui.roundBg(act, p.statusOkContainer, 12f));
             heroCard.setBackground(Ui.roundStrokeBg(act, p.surfaceContainer,
                     Ui.withAlpha(p.outlineVariant, 90), 0.75f, 24f));
-            heroIconWrap.setBackground(Ui.roundBg(act, p.primaryContainer, 16f));
+            heroIconWrap.setBackground(Ui.roundBg(act, p.primaryContainer, 15f));
             heroIcon.setImageResource(R.drawable.ic_mic);
-            heroIcon.setImageTintList(android.content.res.ColorStateList.valueOf(p.onPrimaryContainer));
-            heroTitle.setText("Listening for car bridge");
-            heroSubtitle.setText("Press Voice in the car, say \"Journal\" ("
-                    + CommandMap.formatShortPhone(J.ACTION_JOURNAL)
-                    + "), speak after the beep, then hang up.");
+            heroIcon.setImageTintList(ColorStateList.valueOf(p.onPrimaryContainer));
+            heroTitle.setText("Listening");
+            heroSubtitle.setText("Car tag " + CommandMap.formatShortPhone(J.ACTION_JOURNAL));
         }
 
-        // Metrics
-        metricQueued.setText(pending == 0 ? "0" : pending + " waiting");
+        metricQueued.setText(pending == 0 ? "0" : String.valueOf(pending));
         metricQueued.setTextColor(pending > 0 ? p.statusWarn : p.onSurface);
-        metricQueuedSub.setText(pending > 0 ? "Tap to upload" : "Queued");
 
         String last = s != null ? s.lastResultText() : "—";
         if (last.startsWith("saved ")) last = last.substring(6);
-        else if ("none yet".equalsIgnoreCase(last)) last = "None yet";
+        else if ("none yet".equalsIgnoreCase(last)) last = "None";
         metricLast.setText(last);
 
         metricDoc.setText(urlSet ? "Connected" : "Not set");
         metricDoc.setTextColor(urlSet ? p.statusOk : p.statusWarn);
 
-        // Hero action buttons
         heroActions.removeAllViews();
         if (recording) {
             long rem = Math.max(0, (testEndAtMs - System.currentTimeMillis() + 999) / 1000);
-            String lbl = testEndAtMs > 0 && rem > 0 ? "Stop test (" + rem + " s)" : "Stop recording";
+            String lbl = testEndAtMs > 0 && rem > 0 ? "Stop (" + rem + "s)" : "Stop";
             heroActions.addView(Ui.pillButton(act, lbl, R.drawable.ic_stop, p.error, p.onError, 0,
-                    Ui.withAlpha(p.onError, 50), 44, v -> {
+                    Ui.withAlpha(p.onError, 50), 42, v -> {
                         root.removeCallbacks(stopTest);
                         testEndAtMs = 0;
                         if (s != null) s.onAction(J.ACTION_JOURNAL_END, "stop button");
                         refresh();
                     }));
         } else {
-            LinearLayout testBtn = Ui.tonalButton(act, p, "10 s test journal", R.drawable.ic_play, v -> {
+            heroActions.addView(Ui.tonalButton(act, p, "Test 10 s journal", R.drawable.ic_play, v -> {
                 JournalService svc = JournalService.instance;
                 if (svc == null) {
-                    host.showToast("Allow microphone & Bluetooth permissions first");
+                    host.showToast("Allow permissions first");
                     return;
                 }
                 testEndAtMs = System.currentTimeMillis() + 10_000L;
@@ -650,12 +558,11 @@ final class JournalView {
                 root.removeCallbacks(stopTest);
                 root.postDelayed(stopTest, 10_000L);
                 refresh();
-            });
-            heroActions.addView(testBtn);
+            }));
             if (pending > 0 && urlSet) {
-                LinearLayout flushBtn = Ui.filledButton(act, p, "Upload now", R.drawable.ic_sync, v -> {
+                LinearLayout flushBtn = Ui.filledButton(act, p, "Upload", R.drawable.ic_sync, v -> {
                     if (s != null) s.flush();
-                    host.showToast("Uploading queued entries…");
+                    host.showToast("Uploading…");
                 });
                 LinearLayout.LayoutParams flp = new LinearLayout.LayoutParams(
                         ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -664,151 +571,23 @@ final class JournalView {
             }
         }
 
-        // Commands preview card
-        TextView areaSub = root.findViewWithTag("area_sub");
-        if (areaSub != null) areaSub.setText("(" + CommandMap.areaCode(act) + ") 555-0100 – 0199");
         List<CommandMap.Cmd> cmds = CommandMap.load(act);
         int activeTasks = 0;
         for (CommandMap.Cmd c : cmds) {
             if (!CommandMap.isFixed(c.n) && !c.task.isEmpty()) activeTasks++;
         }
-        cmdsCountBadge.setText(activeTasks + " tasks");
-        cmdsPreviewRow.removeAllViews();
-        int shown = 0;
-        for (CommandMap.Cmd c : cmds) {
-            if (CommandMap.isFixed(c.n) || c.task.isEmpty()) continue;
-            if (shown >= 5) break;
-            TaskCatalog.Visual vis = TaskCatalog.visualFor(c);
-            LinearLayout pill = new LinearLayout(act);
-            pill.setOrientation(LinearLayout.HORIZONTAL);
-            pill.setGravity(Gravity.CENTER_VERTICAL);
-            pill.setBackground(Ui.roundBg(act, p.surfaceHigh, 12f));
-            pill.setPadding(Ui.dp(act, 9), Ui.dp(act, 5), Ui.dp(act, 11), Ui.dp(act, 5));
-            TextView num = Ui.text(act, CommandMap.two(c.n), 11.5f, p.toneFg(vis.tone), Ui.MONO_BOLD);
-            num.setBackground(Ui.roundBg(act, p.toneBg(vis.tone), 6f));
-            num.setPadding(Ui.dp(act, 5), Ui.dp(act, 1), Ui.dp(act, 5), Ui.dp(act, 1));
-            pill.addView(num);
-            TextView lbl = Ui.text(act, c.label, 12.5f, p.onSurface, Ui.SANS_MEDIUM);
-            lbl.setPadding(Ui.dp(act, 7), 0, 0, 0);
-            pill.addView(lbl);
-            LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            plp.rightMargin = Ui.dp(act, 8);
-            cmdsPreviewRow.addView(pill, plp);
-            shown++;
-        }
-        if (activeTasks > shown) {
-            TextView more = Ui.pillBadge(act, "+" + (activeTasks - shown) + " more",
-                    p.onSurfaceVariant, p.surfaceHigh);
-            cmdsPreviewRow.addView(more);
-        }
+        cmdsSub.setText(activeTasks + " tasks · (" + CommandMap.areaCode(act) + ") 555-0100–0199");
 
-        // Sync settings rows
-        if (urlSet) {
-            String shortUrl = url.replaceFirst("^https://script\\.google\\.com/macros/s/", "…/");
-            if (shortUrl.length() > 34) shortUrl = shortUrl.substring(0, 14) + "…" + shortUrl.substring(shortUrl.length() - 12);
-            urlSub.setText("Connected · " + shortUrl);
-            urlSub.setTextColor(p.statusOk);
-        } else {
-            urlSub.setText("Not configured — tap to paste your /exec URL");
-            urlSub.setTextColor(p.statusWarn);
-        }
+        urlSub.setText(urlSet ? "Connected" : "Not set");
+        urlSub.setTextColor(urlSet ? p.statusOk : p.statusWarn);
 
         String tok = J.token(act);
         String tail = tok.length() >= 4 ? tok.substring(tok.length() - 4) : tok;
-        tokenSub.setText("••••••••" + tail + " · Apps Script TOKEN");
+        tokenSub.setText("••••••" + tail);
 
         String doc = J.prefs(act).getString("doc", "");
-        if (doc.isEmpty()) {
-            docRowDivider.setVisibility(View.GONE);
-            docRow.setVisibility(View.GONE);
-        } else {
-            docRowDivider.setVisibility(View.VISIBLE);
-            docRow.setVisibility(View.VISIBLE);
-            String dShort = doc.length() > 16 ? doc.substring(0, 8) + "…" + doc.substring(doc.length() - 6) : doc;
-            docSub.setText("ID " + dShort + " · Open in Google Docs");
-        }
-
-        refreshRecentActivity();
-    }
-
-    private void refreshRecentActivity() {
-        List<String[]> items = readRecentEvents(5);
-        if (items.isEmpty()) {
-            activityCard.setVisibility(View.GONE);
-            return;
-        }
-        activityCard.setVisibility(View.VISIBLE);
-        activityRows.removeAllViews();
-        for (int i = 0; i < items.size(); i++) {
-            String[] row = items.get(i);
-            LinearLayout line = new LinearLayout(act);
-            line.setOrientation(LinearLayout.HORIZONTAL);
-            line.setGravity(Gravity.CENTER_VERTICAL);
-            line.setPadding(0, Ui.dp(act, 8), 0, Ui.dp(act, 8));
-
-            TextView msg = Ui.text(act, row[0], 13f, p.onSurface, Ui.SANS);
-            msg.setSingleLine(true);
-            msg.setEllipsize(TextUtils.TruncateAt.END);
-            line.addView(msg, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-
-            TextView ts = Ui.text(act, row[1], 11.5f, p.onSurfaceVariant, Ui.MONO);
-            ts.setPadding(Ui.dp(act, 10), 0, 0, 0);
-            line.addView(ts);
-
-            activityRows.addView(line);
-            if (i + 1 < items.size()) activityRows.addView(Ui.divider(act, p));
-        }
-    }
-
-    private List<String[]> readRecentEvents(int max) {
-        List<String[]> out = new ArrayList<>();
-        File f = new File(act.getFilesDir(), "journal.log");
-        if (!f.exists()) return out;
-        List<String> tail = new ArrayList<>();
-        try (BufferedReader r = new BufferedReader(new InputStreamReader(new FileInputStream(f), StandardCharsets.UTF_8))) {
-            String line;
-            while ((line = r.readLine()) != null) {
-                tail.add(line);
-                if (tail.size() > 60) tail.remove(0);
-            }
-        } catch (Exception ignored) {
-            return out;
-        }
-        SimpleDateFormat fmt = new SimpleDateFormat("HH:mm", Locale.US);
-        for (int i = tail.size() - 1; i >= 0 && out.size() < max; i--) {
-            try {
-                JSONObject o = new JSONObject(tail.get(i));
-                String ev = o.optString("event");
-                String label = null;
-                if ("uploaded".equals(ev)) {
-                    label = "Journal entry uploaded to Google Doc";
-                } else if ("entry".equals(ev)) {
-                    label = "Transcribed note (" + o.optInt("seconds") + " s)";
-                } else if ("relay".equals(ev)) {
-                    int n = o.optInt("action", -1);
-                    String task = o.optString("task", "");
-                    String term = o.optString("term", "");
-                    if (!task.isEmpty()) {
-                        label = "Ran #" + CommandMap.two(n) + " · " + task + (term.isEmpty() ? "" : " (" + term + ")");
-                    } else if (n >= 0) {
-                        label = "Relayed #" + CommandMap.two(n) + " (no Tasker task)";
-                    }
-                } else if ("contacts_synced".equals(ev)) {
-                    label = "Contacts synced (" + o.optInt("created") + " added, " + o.optInt("renamed") + " renamed)";
-                } else if ("session_no_audio".equals(ev)) {
-                    label = "Journal skipped (" + o.optString("error", "no audio") + ")";
-                } else if ("service_start".equals(ev)) {
-                    label = "Bridge listener started";
-                }
-                if (label != null) {
-                    long ts = o.optLong("ts_ms", 0);
-                    out.add(new String[] {label, ts > 0 ? fmt.format(new Date(ts)) : ""});
-                }
-            } catch (Exception ignored) {
-                // ignore malformed line
-            }
-        }
-        return out;
+        boolean hasDoc = !doc.isEmpty();
+        docRowDivider.setVisibility(hasDoc ? View.VISIBLE : View.GONE);
+        docRow.setVisibility(hasDoc ? View.VISIBLE : View.GONE);
     }
 }

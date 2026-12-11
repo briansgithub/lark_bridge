@@ -445,14 +445,34 @@ final class Ui {
 
     // ---------------------------------------------------------------- Material 3 Modal Bottom Sheet
 
-    @SuppressWarnings("deprecation")
-    static Dialog showBottomSheet(Activity act, String title, String subtitle, View content,
-            boolean scrollable) {
-        return showBottomSheet(act, title, subtitle, content, null, scrollable);
+    static final class Sheet {
+        final Dialog dialog;
+        final TextView title;
+        final TextView subtitle;
+
+        Sheet(Dialog dialog, TextView title, TextView subtitle) {
+            this.dialog = dialog;
+            this.title = title;
+            this.subtitle = subtitle;
+        }
+
+        void dismiss() { dialog.dismiss(); }
     }
 
     @SuppressWarnings("deprecation")
     static Dialog showBottomSheet(Activity act, String title, String subtitle, View content,
+            boolean scrollable) {
+        return openBottomSheet(act, title, subtitle, content, null, scrollable).dialog;
+    }
+
+    @SuppressWarnings("deprecation")
+    static Dialog showBottomSheet(Activity act, String title, String subtitle, View content,
+            View stickyFooter, boolean scrollable) {
+        return openBottomSheet(act, title, subtitle, content, stickyFooter, scrollable).dialog;
+    }
+
+    @SuppressWarnings("deprecation")
+    static Sheet openBottomSheet(Activity act, String title, String subtitle, View content,
             View stickyFooter, boolean scrollable) {
         Palette p = palette(act);
         Dialog dialog = new Dialog(act, R.style.Theme_LarkBridge_BottomSheet);
@@ -488,11 +508,10 @@ final class Ui {
         titles.setOrientation(LinearLayout.VERTICAL);
         TextView titleTv = text(act, title, 20f, p.onSurface, SANS_MEDIUM);
         titles.addView(titleTv);
-        if (subtitle != null && !subtitle.isEmpty()) {
-            TextView subTv = text(act, subtitle, 13f, p.onSurfaceVariant, SANS);
-            subTv.setPadding(0, dp(act, 2), 0, 0);
-            titles.addView(subTv);
-        }
+        TextView subTv = text(act, subtitle == null ? "" : subtitle, 13f, p.onSurfaceVariant, SANS);
+        subTv.setPadding(0, dp(act, 2), 0, 0);
+        subTv.setVisibility(subtitle != null && !subtitle.isEmpty() ? View.VISIBLE : View.GONE);
+        titles.addView(subTv);
         header.addView(titles, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         header.addView(iconButton(act, p, R.drawable.ic_close, p.onSurfaceVariant,
                 Color.TRANSPARENT, "Close", v -> dialog.dismiss()));
@@ -571,7 +590,7 @@ final class Ui {
                     .setInterpolator(new DecelerateInterpolator(1.8f))
                     .start();
         });
-        return dialog;
+        return new Sheet(dialog, titleTv, subTv);
     }
 
     // ---------------------------------------------------------------- Material 3 Floating Snackbar
