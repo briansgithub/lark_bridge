@@ -40,6 +40,7 @@ typedef enum {
     BRIDGE_CALL_RESULT_NO_PHONE = 2, /* no hands-free link to the phone */
     BRIDGE_CALL_RESULT_REFUSED = 3,  /* the bridge refused it (dial allowlist) */
     BRIDGE_CALL_RESULT_TIMEOUT = 4,  /* no answer from the phone in time */
+    BRIDGE_CALL_RESULT_ENDED = 5,    /* a recording session the phone ended: a clean end */
 } bridge_call_result_code_t;
 
 typedef struct {
@@ -103,7 +104,8 @@ int bridge_call_action_number(const char *number);
  * its start (the app sends that entry to Neon Relay); its end is ACTION "1" too.
  * Actions 03-99 are ordinary phone actions.
  * The S31 answers ACTION "0" with CALL_RESULT (same id): OK once the phone has the start,
- * anything else = the session failed (also later, e.g. the phone's audio link dropped). */
+ * ENDED later = the phone ended the session (Stop on the phone): the car's call ends with no
+ * error cue; anything else = the session failed (also later, e.g. the phone's audio link dropped). */
 #define BRIDGE_ACTION_JOURNAL 0
 #define BRIDGE_ACTION_JOURNAL_END 1
 #define BRIDGE_ACTION_PLAN 2

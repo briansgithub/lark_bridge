@@ -40,6 +40,8 @@ const char *bridge_call_result_name(uint8_t result)
         return "refused";
     case BRIDGE_CALL_RESULT_TIMEOUT:
         return "timeout";
+    case BRIDGE_CALL_RESULT_ENDED:
+        return "ended";
     default:
         return "?";
     }
@@ -141,7 +143,7 @@ size_t bridge_call_result_encode(const bridge_call_result_t *result, uint8_t *pa
                                  size_t capacity)
 {
     if (result == NULL || payload == NULL || capacity < BRIDGE_CALL_RESULT_PAYLOAD_SIZE ||
-        result->result > BRIDGE_CALL_RESULT_TIMEOUT) {
+        result->result > BRIDGE_CALL_RESULT_ENDED) {
         return 0U;
     }
     payload[0] = result->id;
@@ -155,7 +157,7 @@ bool bridge_call_result_decode(const uint8_t *payload, size_t length,
                                bridge_call_result_t *result)
 {
     if (payload == NULL || result == NULL || length != BRIDGE_CALL_RESULT_PAYLOAD_SIZE ||
-        payload[2] > BRIDGE_CALL_RESULT_TIMEOUT) {
+        payload[2] > BRIDGE_CALL_RESULT_ENDED) {
         return false;
     }
     result->id = payload[0];

@@ -636,6 +636,11 @@ static _Atomic uint32_t s_journal_id;    /* the output's command id of the start
 static _Atomic uint32_t s_journal_action; /* the start: BRIDGE_ACTION_JOURNAL or _PLAN */
 static _Atomic uint32_t s_journal_sco_deadline_ms;
 static _Atomic uint32_t s_journal_end_ms; /* 0, or when the last session ended */
+/* The phone closing its audio link mid-session is either Stop on the phone (the app ends its
+ * call: the phone reports call 0 about 10 ms after the link closes, 7a 12-11) or a real drop.
+ * The session ends cleanly if the phone's call ends within this grace, else it failed. */
+#define S31_JOURNAL_DROP_GRACE_MS 1500U
+static _Atomic uint32_t s_journal_drop_ms; /* 0, or when the phone's audio link closed */
 /* The speak-now beep waits until the car's call audio is open: the output shows the car the call
  * active 2.5 s after its dial. With the phone's HFP already up (Lark on) the phone's link opened
  * 1 s after the dial and the beep was lost (car, 12-11). */
@@ -735,6 +740,20 @@ static void journal_fail(uint8_t code, const char *why, bool tell_phone)
     journal_close_audio("failed");
 }
 
+/* The phone ended the session (Stop in the app): a clean end. The output ends the car's call
+ * with no error cue; the phone needs no end, it already ended its call. */
+static void journal_phone_ended(const char *why)
+{
+    if (!atomic_exchange_explicit(&s_journal, false, memory_order_acq_rel)) {
+        return;
+    }
+    atomic_store_explicit(&s_journal_end_ms, now_ms() | 1U, memory_order_release);
+    atomic_store_explicit(&s_journal_drop_ms, 0U, memory_order_release);
+    ESP_LOGI(TAG, "JOURNAL ended on the phone: %s", why);
+    journal_result(BRIDGE_CALL_RESULT_ENDED, why);
+    journal_close_audio("the phone ended the session");
+}
+
 static bool journal_masks_calls(uint32_t current_ms)
 {
     if (atomic_load_explicit(&s_journal, memory_order_acquire)) {
@@ -754,6 +773,7 @@ static esp_err_t phone_action_request(const bridge_call_command_t *command)
         atomic_store_explicit(&s_journal_sco, false, memory_order_release);
         atomic_store_explicit(&s_journal_id, command->id, memory_order_release);
         atomic_store_explicit(&s_journal_end_ms, 0U, memory_order_release);
+        atomic_store_explicit(&s_journal_drop_ms, 0U, memory_order_release);
         atomic_store_explicit(&s_journal_beep_at_ms, 0U, memory_order_release);
         atomic_store_explicit(&s_journal_start_ms, now_ms(), memory_order_release);
         atomic_store_explicit(&s_journal, true, memory_order_release);
@@ -829,6 +849,13 @@ static void phone_action_tick(uint32_t current_ms)
         (int32_t)(current_ms - atomic_load_explicit(&s_journal_sco_deadline_ms,
                                                     memory_order_acquire)) >= 0) {
         journal_fail(BRIDGE_CALL_RESULT_TIMEOUT, "the phone opened no audio link", true);
+    }
+    uint32_t dropped = atomic_load_explicit(&s_journal_drop_ms, memory_order_acquire);
+    if (dropped != 0U && (int32_t)(current_ms - dropped) >= (int32_t)S31_JOURNAL_DROP_GRACE_MS) {
+        atomic_store_explicit(&s_journal_drop_ms, 0U, memory_order_release);
+        if (atomic_load_explicit(&s_journal, memory_order_acquire)) {
+            journal_fail(BRIDGE_CALL_RESULT_ERROR, "the phone's audio link dropped", true);
+        }
     }
     uint32_t due = atomic_load_explicit(&s_action_rest_ms, memory_order_acquire);
     if (due == 0U || (int32_t)(current_ms - due) < 0) {
@@ -1201,7 +1228,9 @@ static void hfp_callback(esp_hf_client_cb_event_t event, esp_hf_client_cb_param_
             ESP_LOGI(TAG, "HFP audio disconnected");
             if (atomic_load_explicit(&s_journal, memory_order_acquire) &&
                 atomic_load_explicit(&s_journal_sco, memory_order_acquire)) {
-                journal_fail(BRIDGE_CALL_RESULT_ERROR, "the phone's audio link dropped", true);
+                atomic_store_explicit(&s_journal_drop_ms, now_ms() | 1U, memory_order_release);
+                ESP_LOGI(TAG, "JOURNAL the phone's audio link closed: ended on the phone if its call "
+                              "ends within %u ms", S31_JOURNAL_DROP_GRACE_MS);
             }
         }
         break;
@@ -1217,6 +1246,10 @@ static void hfp_callback(esp_hf_client_cb_event_t event, esp_hf_client_cb_param_
             atomic_store_explicit(&s_call_end_ms, now_ms() | 1U, memory_order_release);
         } else if (s_call_present) {
             atomic_store_explicit(&s_call_end_ms, 0U, memory_order_release);
+        }
+        if (was_present && !s_call_present && atomic_load_explicit(&s_journal, memory_order_acquire) &&
+            atomic_load_explicit(&s_journal_sco, memory_order_acquire)) {
+            journal_phone_ended("the phone ended its journal call");
         }
         update_call_route();
         call_state_set(0, s_call_present ? 1U : 0U, "call");

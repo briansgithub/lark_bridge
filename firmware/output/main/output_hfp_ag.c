@@ -608,6 +608,8 @@ static bool journal_on_result(const bridge_call_result_t *result)
     }
     if (ok) {
         ESP_LOGI(TAG, "JOURNAL the phone has the start (id=%u)", result->id);
+    } else if (result->result == BRIDGE_CALL_RESULT_ENDED) {
+        journal_end("the phone ended the session", false); /* the phone already ended its call */
     } else {
         journal_fail_soon(bridge_call_result_name(result->result));
     }
@@ -674,7 +676,7 @@ void output_hfp_ag_on_call_ack(uint8_t id, uint8_t status)
 void output_hfp_ag_on_call_result(const bridge_call_result_t *result)
 {
     bool ok = result->result == BRIDGE_CALL_RESULT_OK;
-    if (!ok) {
+    if (!ok && result->result != BRIDGE_CALL_RESULT_ENDED) {
         atomic_fetch_add(&s_fwd_failed, 1U);
     }
     ESP_LOGI(TAG, "CALLFWD result id=%u %s -> %s cme=%u", result->id,

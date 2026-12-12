@@ -87,6 +87,13 @@ static void test_result_and_state(void)
     CHECK(r2.id == 5 && r2.result == BRIDGE_CALL_RESULT_ERROR && r2.cme == 30);
     payload[2] = 9;
     CHECK(!bridge_call_result_decode(payload, BRIDGE_CALL_RESULT_PAYLOAD_SIZE, &r2));
+    r.result = BRIDGE_CALL_RESULT_ENDED;
+    CHECK(bridge_call_result_encode(&r, payload, sizeof(payload)) == BRIDGE_CALL_RESULT_PAYLOAD_SIZE);
+    CHECK(bridge_call_result_decode(payload, BRIDGE_CALL_RESULT_PAYLOAD_SIZE, &r2));
+    CHECK(r2.result == BRIDGE_CALL_RESULT_ENDED);
+    CHECK(strcmp(bridge_call_result_name(BRIDGE_CALL_RESULT_ENDED), "ended") == 0);
+    payload[2] = BRIDGE_CALL_RESULT_ENDED + 1U;
+    CHECK(!bridge_call_result_decode(payload, BRIDGE_CALL_RESULT_PAYLOAD_SIZE, &r2));
 
     bridge_call_state_t s, s2;
     memset(&s, 0, sizeof(s));
