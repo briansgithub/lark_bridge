@@ -13,6 +13,10 @@ final class PlanTag {
     private static final Pattern TAG = Pattern.compile(
             "^\\s*plan(?![\\p{L}\\p{N}'\u2019-])\\s*(?:[,:;.!?\\-\u2013\u2014]+\\s*)?(?:for(?![\\p{L}\\p{N}'\u2019-])\\s*(?:[,:;.]+\\s*)?)?(.*)$",
             Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE | Pattern.DOTALL);
+    /** Spoken prefix with explicit separator (or bare "Plan") for the dedicated 555-0102 Plan tag. */
+    private static final Pattern TAG_PUNCT = Pattern.compile(
+            "^\\s*plan(?![\\p{L}\\p{N}'\u2019-])\\s*(?:$|[,:;.!?\\-\u2013\u2014]+\\s*(?:for(?![\\p{L}\\p{N}'\u2019-])\\s*(?:[,:;.]+\\s*)?)?(.*))$",
+            Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE | Pattern.DOTALL);
 
     private PlanTag() {}
 
@@ -25,11 +29,17 @@ final class PlanTag {
 
     /**
      * payload() for an entry from the car's Plan tag (555-0102) when planTag: every word goes to
-     * Neon Relay, minus a spoken "plan" if there is one ("" for a bare "Plan", null for null).
+     * Neon Relay. Only drops a bare "Plan" or a punctuated prefix ("Plan, ...", "Plan: ..."), so
+     * natural sentences like "Plan a camping trip for this weekend" stay grammatically intact.
      */
     static String payload(String transcript, boolean planTag) {
-        String p = payload(transcript);
-        if (!planTag || p != null || transcript == null) return p;
+        if (!planTag) return payload(transcript);
+        if (transcript == null) return null;
+        Matcher m = TAG_PUNCT.matcher(transcript);
+        if (m.matches()) {
+            String rest = m.group(1);
+            return rest == null ? "" : rest.trim();
+        }
         return transcript.trim();
     }
 

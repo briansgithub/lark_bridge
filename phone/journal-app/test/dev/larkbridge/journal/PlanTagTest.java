@@ -53,9 +53,10 @@ public final class PlanTagTest {
         payload("", null);
         payload(null, null);
 
-        // The car's Plan tag (555-0102): every word is the plan, minus a spoken "plan".
+        // The car's Plan tag (555-0102): every word is the plan; only drop bare "Plan" or punctuated "Plan, ...".
         eq("pack the tent and stove", PlanTag.payload("pack the tent and stove", true), "plan tag, untagged speech");
         eq("pack the tent", PlanTag.payload("Plan, pack the tent", true), "plan tag, spoken tag");
+        eq("Plan a camping trip for this weekend.", PlanTag.payload("Plan a camping trip for this weekend.", true), "plan tag, natural verb phrase");
         eq("planet nine talk", PlanTag.payload(" planet nine talk ", true), "plan tag, planet");
         eq("", PlanTag.payload("Plan", true), "plan tag, bare word");
         eq("", PlanTag.payload("  ", true), "plan tag, blank");

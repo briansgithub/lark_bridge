@@ -54,6 +54,7 @@ final class PlanHandoff {
         }
         Intent intent = new Intent(ACTION)
                 .setComponent(new ComponentName(PACKAGE, RECEIVER))
+                .addFlags(Intent.FLAG_INCLUDE_STOPPED_PACKAGES)
                 .putExtra("payload", payload)
                 .putExtra("trigger", TRIGGER)
                 .putExtra("raw", raw)
