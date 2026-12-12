@@ -135,6 +135,11 @@ static void test_action_numbers(void)
     CHECK(bridge_call_action_records(BRIDGE_ACTION_JOURNAL) && bridge_call_action_records(BRIDGE_ACTION_PLAN));
     CHECK(!bridge_call_action_records(BRIDGE_ACTION_JOURNAL_END) && !bridge_call_action_records(3) &&
           !bridge_call_action_records(-1));
+    CHECK(bridge_call_action_number("9995550113") == BRIDGE_ACTION_ASSIST);
+    CHECK(bridge_call_action_session(BRIDGE_ACTION_ASSIST) && !bridge_call_action_records(BRIDGE_ACTION_ASSIST));
+    CHECK(bridge_call_action_session(BRIDGE_ACTION_JOURNAL) && bridge_call_action_session(BRIDGE_ACTION_PLAN));
+    CHECK(!bridge_call_action_session(BRIDGE_ACTION_JOURNAL_END) && !bridge_call_action_session(3) &&
+          !bridge_call_action_session(-1));
     /* 555-0104 and 555-0105 (the journal's old numbers) are ordinary actions now. */
     CHECK(bridge_call_action_number("9995550104") == 4);
     CHECK(bridge_call_action_number("5550105") == 5);

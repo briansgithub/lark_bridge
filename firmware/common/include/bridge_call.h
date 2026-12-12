@@ -109,11 +109,23 @@ int bridge_call_action_number(const char *number);
 #define BRIDGE_ACTION_JOURNAL 0
 #define BRIDGE_ACTION_JOURNAL_END 1
 #define BRIDGE_ACTION_PLAN 2
+/* The Gemini tag, 555-0113: the same car session, but the S31 starts the phone's assistant with
+ * AT+BVRA=1 (as a headset's assistant button does) instead of the app; the assistant's own audio
+ * link carries the talk both ways. It ends when the assistant finishes (+BVRA: 0 or its audio
+ * link closes: ENDED) or on the car's hang-up (ACTION "1"; the S31 closes the audio link). */
+#define BRIDGE_ACTION_ASSIST 13
 
 /* Whether an action starts a recording session (the journal or the Plan tag). */
 static inline bool bridge_call_action_records(int action)
 {
     return action == BRIDGE_ACTION_JOURNAL || action == BRIDGE_ACTION_PLAN;
+}
+
+/* Whether an action starts a car session (shown to the car as a call): a recording or the
+ * assistant. */
+static inline bool bridge_call_action_session(int action)
+{
+    return bridge_call_action_records(action) || action == BRIDGE_ACTION_ASSIST;
 }
 
 /* Masks a number for logs: "len=10 last2=47". */

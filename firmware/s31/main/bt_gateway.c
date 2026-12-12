@@ -667,7 +667,7 @@ static void phone_action_tone(bool ok)
 /* Whether an action also goes out as a battery level (see above). */
 static bool phone_action_has_level(unsigned action)
 {
-    return action < S31_ACTION_LEVELS && !bridge_call_action_records((int)action) &&
+    return action < S31_ACTION_LEVELS && !bridge_call_action_session((int)action) &&
            action != BRIDGE_ACTION_JOURNAL_END;
 }
 
@@ -699,6 +699,40 @@ static void phone_action_send(unsigned action)
     }
 }
 
+static bool journal_is_assist(void)
+{
+    return atomic_load_explicit(&s_journal_action, memory_order_acquire) == BRIDGE_ACTION_ASSIST;
+}
+
+/* The Gemini tag: start the phone's assistant as a headset's assistant button does (AT+BVRA=1).
+ * The phone answers OK (no +BVRA: 1 follows), opens its audio link and sends +BVRA: 0 when the
+ * assistant ends. The OK is handled like the XAPL's (s_action_await_reply). */
+static void phone_assist_send(void)
+{
+    uint32_t sent_ms = now_ms();
+    atomic_store_explicit(&s_action_last, (uint32_t)BRIDGE_ACTION_ASSIST, memory_order_release);
+    atomic_store_explicit(&s_action_await_reply, true, memory_order_release);
+    esp_err_t result = esp_hf_client_start_voice_recognition();
+    atomic_store_explicit(&s_action_hfp_until_ms,
+                          (sent_ms + S31_ACTION_REST_MS + S31_ACTION_HOLD_MS) | 1U,
+                          memory_order_release);
+    ESP_LOGI(TAG, "ASSIST AT+BVRA=1 (the phone's assistant, as a headset button): %s",
+             esp_err_to_name(result));
+    if (result != ESP_OK) {
+        atomic_store_explicit(&s_action_await_reply, false, memory_order_release);
+    }
+}
+
+/* Sends an action now: the assistant's start goes as AT+BVRA=1, every other one as XAPL. */
+static void phone_action_go(unsigned action)
+{
+    if (action == BRIDGE_ACTION_ASSIST) {
+        phone_assist_send();
+    } else {
+        phone_action_send(action);
+    }
+}
+
 /* Tells the output how the journal session stands (CALL_RESULT for the start's id). */
 static void journal_result(uint8_t code, const char *why)
 {
@@ -719,6 +753,9 @@ static void journal_result(uint8_t code, const char *why)
  * The app ends its call when the link drops; the XAPL that was queued then drains. */
 static void journal_close_audio(const char *why)
 {
+    if (journal_is_assist()) {
+        call_state_set(3, 0U, "the assistant session ended"); /* never shown to the car afterwards */
+    }
     esp_bd_addr_t peer;
     if (!atomic_load_explicit(&s_hfp_audio_connected, memory_order_acquire) || !upstream_snapshot(peer)) {
         return;
@@ -738,7 +775,7 @@ static void journal_fail(uint8_t code, const char *why, bool tell_phone)
     ESP_LOGW(TAG, "JOURNAL failed: %s", why);
     journal_result(code, why);
     phone_action_tone(false);
-    if (tell_phone && phone_slc_up()) {
+    if (tell_phone && phone_slc_up() && !journal_is_assist()) {
         phone_action_send(BRIDGE_ACTION_JOURNAL_END);
     }
     journal_close_audio("failed");
@@ -771,7 +808,7 @@ static bool journal_masks_calls(uint32_t current_ms)
 static esp_err_t phone_action_request(const bridge_call_command_t *command)
 {
     unsigned action = (unsigned)strtoul(command->arg, NULL, 10);
-    if (bridge_call_action_records((int)action)) {
+    if (bridge_call_action_session((int)action)) {
         atomic_store_explicit(&s_journal_action, action, memory_order_release);
         atomic_store_explicit(&s_journal_live, false, memory_order_release);
         atomic_store_explicit(&s_journal_sco, false, memory_order_release);
@@ -779,10 +816,12 @@ static esp_err_t phone_action_request(const bridge_call_command_t *command)
         atomic_store_explicit(&s_journal_end_ms, 0U, memory_order_release);
         atomic_store_explicit(&s_journal_drop_ms, 0U, memory_order_release);
         atomic_store_explicit(&s_journal_beep_at_ms, 0U, memory_order_release);
-        atomic_store_explicit(&s_journal_beeped, false, memory_order_release);
+        /* The assistant plays its own listening chime: no speak-now beep. */
+        atomic_store_explicit(&s_journal_beeped, action == BRIDGE_ACTION_ASSIST, memory_order_release);
         atomic_store_explicit(&s_journal_start_ms, now_ms(), memory_order_release);
         atomic_store_explicit(&s_journal, true, memory_order_release);
-        ESP_LOGI(TAG, "JOURNAL start (action %u, id=%u)", action, command->id);
+        ESP_LOGI(TAG, "JOURNAL start (action %u, id=%u)%s", action, command->id,
+                 action == BRIDGE_ACTION_ASSIST ? ": the phone's assistant" : "");
     } else if (action == BRIDGE_ACTION_JOURNAL_END) {
         bool was = atomic_exchange_explicit(&s_journal, false, memory_order_acq_rel);
         atomic_store_explicit(&s_journal_end_ms, now_ms() | 1U, memory_order_release);
@@ -793,12 +832,19 @@ static esp_err_t phone_action_request(const bridge_call_command_t *command)
         if (unsent || !phone_slc_up()) {
             return ESP_OK; /* nothing on the phone to end */
         }
+        if (journal_is_assist()) { /* (expected holds the pending value now: not the start) */
+            /* Closing the assistant's audio link from here ends it (no AT+BVRA=0: the bench
+             * 12-07 found S31-side removal first never stalled the link; the phone then
+             * answers a voice-off with ERROR, as its assistant has ended). */
+            journal_close_audio("the car ended the assistant");
+            return ESP_OK;
+        }
         phone_action_send(action);
         journal_close_audio("the car ended the session");
         return ESP_OK;
     }
     if (phone_slc_up()) {
-        phone_action_send(action);
+        phone_action_go(action);
         return ESP_OK;
     }
     atomic_store_explicit(&s_action_deadline_ms, (now_ms() + S31_ACTION_WAIT_MS) | 1U,
@@ -836,13 +882,13 @@ static void phone_action_tick(uint32_t current_ms)
     if (pending != 0U) {
         if (phone_slc_up()) {
             atomic_store_explicit(&s_action_pending, 0U, memory_order_release);
-            phone_action_send(pending - 1U);
+            phone_action_go(pending - 1U);
         } else if ((int32_t)(current_ms -
                              atomic_load_explicit(&s_action_deadline_ms, memory_order_acquire)) >= 0) {
             atomic_store_explicit(&s_action_pending, 0U, memory_order_release);
             ESP_LOGW(TAG, "PHONEACTION %u dropped: no phone hands-free link in %u s", pending - 1U,
                      S31_ACTION_WAIT_MS / 1000U);
-            if (bridge_call_action_records((int)(pending - 1U))) {
+            if (bridge_call_action_session((int)(pending - 1U))) {
                 journal_fail(BRIDGE_CALL_RESULT_NO_PHONE, "no phone hands-free link", false);
             } else {
                 phone_action_tone(false);
@@ -860,7 +906,12 @@ static void phone_action_tick(uint32_t current_ms)
     if (dropped != 0U && (int32_t)(current_ms - dropped) >= (int32_t)S31_JOURNAL_DROP_GRACE_MS) {
         atomic_store_explicit(&s_journal_drop_ms, 0U, memory_order_release);
         if (atomic_load_explicit(&s_journal, memory_order_acquire)) {
-            journal_fail(BRIDGE_CALL_RESULT_ERROR, "the phone's audio link dropped", true);
+            if (journal_is_assist()) {
+                /* No +BVRA: 0 came, but the assistant's link stayed closed: it is done. */
+                journal_phone_ended("the assistant closed its audio link");
+            } else {
+                journal_fail(BRIDGE_CALL_RESULT_ERROR, "the phone's audio link dropped", true);
+            }
         }
     }
     uint32_t due = atomic_load_explicit(&s_action_rest_ms, memory_order_acquire);
@@ -983,6 +1034,7 @@ uint32_t s31_bt_call_state_for_output(bridge_call_state_t *state)
         bool ringing = raw.callsetup == 1U;
         raw.call = 0U;
         raw.held = 0U;
+        raw.voice = 0U; /* the Gemini tag's assistant is the session, not the car's voice UI */
         raw.callsetup = ringing ? 1U : 0U;
         if (!ringing) {
             raw.number[0] = '\0';
@@ -1300,6 +1352,10 @@ static void hfp_callback(esp_hf_client_cb_event_t event, esp_hf_client_cb_param_
     case ESP_HF_CLIENT_BVRA_EVT:
         call_state_set(3, parameter->bvra.value == ESP_HF_VR_STATE_ENABLED ? 1U : 0U,
                        "voice recognition");
+        if (parameter->bvra.value != ESP_HF_VR_STATE_ENABLED &&
+            atomic_load_explicit(&s_journal, memory_order_acquire) && journal_is_assist()) {
+            journal_phone_ended("the assistant finished (+BVRA: 0)");
+        }
         break;
     case ESP_HF_CLIENT_RING_IND_EVT:
         ESP_LOGI(TAG, "CALLSTATE ring");
@@ -1310,7 +1366,7 @@ static void hfp_callback(esp_hf_client_cb_event_t event, esp_hf_client_cb_param_
             bool ok = parameter->at_response.code == ESP_HF_AT_RESPONSE_CODE_OK;
             unsigned last = atomic_load_explicit(&s_action_last, memory_order_acquire);
             ESP_LOGI(TAG, "PHONEACTION phone answered %s", ok ? "OK" : "ERROR");
-            if (bridge_call_action_records((int)last)) {
+            if (bridge_call_action_session((int)last)) {
                 if (!ok) {
                     journal_fail(BRIDGE_CALL_RESULT_ERROR, "the phone answered ERROR", false);
                 } else if (atomic_load_explicit(&s_journal, memory_order_acquire)) {

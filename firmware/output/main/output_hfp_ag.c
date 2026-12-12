@@ -547,7 +547,9 @@ static void on_car_journal(const char *number, int action)
     s_journal_end_at_ms = 0U;
     snprintf(s_journal_number, sizeof(s_journal_number), "%s", number != NULL ? number : "");
     portEXIT_CRITICAL(&s_car_mux);
-    respond_dial(true, action == BRIDGE_ACTION_PLAN ? "voice plan" : "voice journal");
+    respond_dial(true, action == BRIDGE_ACTION_PLAN     ? "voice plan"
+                       : action == BRIDGE_ACTION_ASSIST ? "phone assistant"
+                                                        : "voice journal");
     car_set(FAKE_CALL_DIALING, false, s_journal_number, "journal");
     car_set(FAKE_CALL_ALERTING, false, s_journal_number, "journal");
     uint8_t id = 0U;
@@ -962,7 +964,7 @@ static void on_car_action(int action)
 static void on_car_dial(const char *number, bool redial, bool memory)
 {
     int action = redial || memory ? -1 : bridge_call_action_number(number);
-    if (bridge_call_action_records(action)) {
+    if (bridge_call_action_session(action)) {
         on_car_journal(number, action);
         return;
     }
