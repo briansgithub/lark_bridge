@@ -816,8 +816,9 @@ static esp_err_t phone_action_request(const bridge_call_command_t *command)
         atomic_store_explicit(&s_journal_end_ms, 0U, memory_order_release);
         atomic_store_explicit(&s_journal_drop_ms, 0U, memory_order_release);
         atomic_store_explicit(&s_journal_beep_at_ms, 0U, memory_order_release);
-        /* The assistant plays its own listening chime: no speak-now beep. */
-        atomic_store_explicit(&s_journal_beeped, action == BRIDGE_ACTION_ASSIST, memory_order_release);
+        /* The Gemini tag gets the journal's speak-now beep too, same rule: once the phone's audio
+         * link is up and the car's call audio is open (Brian, car 12-12). */
+        atomic_store_explicit(&s_journal_beeped, false, memory_order_release);
         atomic_store_explicit(&s_journal_start_ms, now_ms(), memory_order_release);
         atomic_store_explicit(&s_journal, true, memory_order_release);
         ESP_LOGI(TAG, "JOURNAL start (action %u, id=%u)%s", action, command->id,
