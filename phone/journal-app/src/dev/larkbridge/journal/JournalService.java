@@ -124,6 +124,7 @@ public final class JournalService extends Service {
         main = new Handler(Looper.getMainLooper());
         channels();
         String fgs = startInForeground();
+        fgsMode = fgs;
         uploader = new Uploader(this, (entry, doc) -> main.post(() -> {
             lastResult = "saved " + entry.optString("ts");
             if (!doc.isEmpty()) J.prefs(this).edit().putString("doc", doc).apply();
@@ -263,6 +264,7 @@ public final class JournalService extends Service {
         /* Re-assert the microphone foreground type now, while Quick Journal's activity is visible:
          * Android 14 only lets a visible app (or a service started from one) hold the microphone. */
         String fgs = startInForeground();
+        fgsMode = fgs;
         if (!fgs.startsWith("microphone")) {
             phoneId = null;
             QuickJournalTile.refresh(this);
@@ -570,6 +572,22 @@ public final class JournalService extends Service {
             b.setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE);
         }
         return b.build();
+    }
+
+    /** The foreground types the service holds now (startInForeground's answer). */
+    private String fgsMode = "none";
+
+    /**
+     * From MainActivity while it is visible. Started after a reboot (BootReceiver) the service may
+     * hold only connectedDevice: Android refuses the microphone to a service started in the
+     * background, and car journals then record silence. A visible app may claim it again.
+     */
+    void ensureMicrophone() {
+        if (fgsMode.startsWith("microphone")) return;
+        String before = fgsMode;
+        fgsMode = startInForeground();
+        J.log("fgs_upgrade", "from", before, "to", fgsMode);
+        updateNote();
     }
 
     private String startInForeground() {
