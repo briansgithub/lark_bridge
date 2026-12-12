@@ -647,6 +647,10 @@ static _Atomic uint32_t s_journal_drop_ms; /* 0, or when the phone's audio link 
 #define S31_JOURNAL_BEEP_AFTER_MS 4000U
 static _Atomic uint32_t s_journal_start_ms;
 static _Atomic uint32_t s_journal_beep_at_ms; /* 0, or when the speak-now beep is due */
+/* The phone may close its audio link and reopen it ~20-30 ms later with its call still up (9 Pro in
+ * the car 12-12, 2 of 6 journals: once 0.6 s in, once 27 s in). The reopen cancels the drop grace
+ * and the session goes on; the speak-now beep is not played a second time. */
+static _Atomic bool s_journal_beeped;
 
 static bool phone_slc_up(void)
 {
@@ -775,6 +779,7 @@ static esp_err_t phone_action_request(const bridge_call_command_t *command)
         atomic_store_explicit(&s_journal_end_ms, 0U, memory_order_release);
         atomic_store_explicit(&s_journal_drop_ms, 0U, memory_order_release);
         atomic_store_explicit(&s_journal_beep_at_ms, 0U, memory_order_release);
+        atomic_store_explicit(&s_journal_beeped, false, memory_order_release);
         atomic_store_explicit(&s_journal_start_ms, now_ms(), memory_order_release);
         atomic_store_explicit(&s_journal, true, memory_order_release);
         ESP_LOGI(TAG, "JOURNAL start (action %u, id=%u)", action, command->id);
@@ -822,6 +827,7 @@ static void phone_action_tick(uint32_t current_ms)
     if (beep_at != 0U && (int32_t)(current_ms - beep_at) >= 0) {
         atomic_store_explicit(&s_journal_beep_at_ms, 0U, memory_order_release);
         if (atomic_load_explicit(&s_journal, memory_order_acquire)) {
+            atomic_store_explicit(&s_journal_beeped, true, memory_order_release);
             s31_audio_router_beep(S31_JOURNAL_GO_BEEP_HZ, S31_JOURNAL_GO_BEEP_MS);
             ESP_LOGI(TAG, "JOURNAL speak-now beep");
         }
@@ -1211,6 +1217,14 @@ static void hfp_callback(esp_hf_client_cb_event_t event, esp_hf_client_cb_param_
             ESP_LOGI(TAG, "HFP audio connected at %lu Hz", (unsigned long)rate);
             if (atomic_load_explicit(&s_journal, memory_order_acquire)) {
                 atomic_store_explicit(&s_journal_sco, true, memory_order_release);
+                uint32_t dropped = atomic_exchange_explicit(&s_journal_drop_ms, 0U, memory_order_acq_rel);
+                if (dropped != 0U) {
+                    ESP_LOGI(TAG, "JOURNAL the phone's audio link is back after %lu ms: session goes on",
+                             (unsigned long)(now_ms() - dropped));
+                }
+                if (atomic_load_explicit(&s_journal_beeped, memory_order_acquire)) {
+                    break;
+                }
                 uint32_t now = now_ms();
                 uint32_t due = atomic_load_explicit(&s_journal_start_ms, memory_order_acquire) +
                                S31_JOURNAL_BEEP_AFTER_MS;
