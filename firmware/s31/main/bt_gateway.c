@@ -884,6 +884,17 @@ static esp_err_t phone_action_request(const bridge_call_command_t *command)
              * 12-07 found S31-side removal first never stalled the link; the phone then
              * answers a voice-off with ERROR, as its assistant has ended). */
             journal_close_audio("the car ended the assistant");
+            /* Its answer reads as playing a zero-length track. It may stay so (no change comes:
+             * pause now) or pause and resume as media (the watch in PLAY_STATUS_RSP). */
+            portENTER_CRITICAL(&s_meta_mux);
+            bool answering = s_meta.have_play_status &&
+                             s_meta.play_status == ESP_AVRC_PLAYBACK_PLAYING &&
+                             (s_meta.flags & BRIDGE_META_FLAG_LENGTH_VALID) != 0U &&
+                             s_meta.song_length_ms == 0U;
+            portEXIT_CRITICAL(&s_meta_mux);
+            if (answering) {
+                atomic_store_explicit(&s_assist_hush_due, true, memory_order_release);
+            }
             atomic_store_explicit(&s_assist_hush_until_ms, (now_ms() + S31_ASSIST_HUSH_MS) | 1U,
                                   memory_order_release);
             return ESP_OK;
