@@ -10,6 +10,7 @@ import android.content.pm.PackageManager;
 import android.content.res.ColorStateList;
 import android.graphics.Color;
 import android.net.Uri;
+import android.provider.Settings;
 import android.text.InputType;
 import android.text.TextUtils;
 import android.view.Gravity;
@@ -475,6 +476,15 @@ final class JournalView {
         }
     }
 
+    private void openOverlaySettings() {
+        try {
+            act.startActivity(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                    Uri.parse("package:" + act.getPackageName())));
+        } catch (Exception e) {
+            host.showToast("Couldn't open Display over other apps");
+        }
+    }
+
     // ---------------------------------------------------------------- refresh
 
     void refresh() {
@@ -593,6 +603,13 @@ final class JournalView {
                     refresh();
                     host.showToast(s.hasMicrophone() ? "Microphone ready" : "Could not claim microphone");
                 }));
+                if (!Settings.canDrawOverlays(act)) {
+                    LinearLayout overlayBtn = Ui.outlinedButton(act, p, "Auto after reboot", 0, v -> openOverlaySettings());
+                    LinearLayout.LayoutParams olp = new LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                    olp.leftMargin = Ui.dp(act, 10);
+                    heroActions.addView(overlayBtn, olp);
+                }
             } else {
                 heroActions.addView(Ui.tonalButton(act, p, "Test 10 s journal", R.drawable.ic_play, v -> {
                     JournalService svc = JournalService.instance;
@@ -607,6 +624,13 @@ final class JournalView {
                     root.postDelayed(stopTest, 10_000L);
                     refresh();
                 }));
+                if (!Settings.canDrawOverlays(act)) {
+                    LinearLayout overlayBtn = Ui.outlinedButton(act, p, "Auto after reboot", 0, v -> openOverlaySettings());
+                    LinearLayout.LayoutParams olp = new LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                    olp.leftMargin = Ui.dp(act, 10);
+                    heroActions.addView(overlayBtn, olp);
+                }
             }
             if (pending > 0 && urlSet) {
                 LinearLayout flushBtn = Ui.filledButton(act, p, "Upload", R.drawable.ic_sync, v -> {

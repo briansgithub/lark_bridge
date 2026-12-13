@@ -27,6 +27,10 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <!-- Android 14+ background microphone FGS exemption: when granted ("Display over other apps"
+         or `appops set dev.larkbridge.journal SYSTEM_ALERT_WINDOW allow`), BootReceiver gets
+         microphone|phoneCall|connectedDevice (0x94) automatically after reboots and updates. -->
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <!-- runtime -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
@@ -62,6 +66,14 @@
             android:name=".CommandsActivity"
             android:exported="false"
             android:windowSoftInputMode="adjustResize" />
+
+        <activity
+            android:name=".MicUnlockActivity"
+            android:exported="false"
+            android:theme="@style/Theme.LarkBridge.Quick"
+            android:taskAffinity=""
+            android:excludeFromRecents="true"
+            android:noHistory="true" />
 
         <activity
             android:name=".MainActivity"
