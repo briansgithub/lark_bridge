@@ -711,6 +711,8 @@ static bool journal_is_assist(void)
     return atomic_load_explicit(&s_journal_action, memory_order_acquire) == BRIDGE_ACTION_ASSIST;
 }
 
+static void update_call_route(void);
+
 /* The Gemini tag: start the phone's assistant as a headset's assistant button does (AT+BVRA=1).
  * The phone answers OK (no +BVRA: 1 follows), opens its audio link and sends +BVRA: 0 when the
  * assistant ends. The OK is handled like the XAPL's (s_action_await_reply). */
@@ -816,6 +818,7 @@ static void journal_fail(uint8_t code, const char *why, bool tell_phone)
         return;
     }
     atomic_store_explicit(&s_journal_end_ms, now_ms() | 1U, memory_order_release);
+    update_call_route();
     ESP_LOGW(TAG, "JOURNAL failed: %s", why);
     journal_result(code, why);
     phone_action_tone(false);
@@ -834,6 +837,7 @@ static void journal_phone_ended(const char *why)
     }
     atomic_store_explicit(&s_journal_end_ms, now_ms() | 1U, memory_order_release);
     atomic_store_explicit(&s_journal_drop_ms, 0U, memory_order_release);
+    update_call_route();
     ESP_LOGI(TAG, "JOURNAL ended on the phone: %s", why);
     journal_result(BRIDGE_CALL_RESULT_ENDED, why);
     journal_close_audio("the phone ended the session");
@@ -867,11 +871,13 @@ static esp_err_t phone_action_request(const bridge_call_command_t *command)
         atomic_store_explicit(&s_assist_err_ms, 0U, memory_order_release);
         atomic_store_explicit(&s_journal_start_ms, now_ms(), memory_order_release);
         atomic_store_explicit(&s_journal, true, memory_order_release);
+        update_call_route();
         ESP_LOGI(TAG, "JOURNAL start (action %u, id=%u)%s", action, command->id,
                  action == BRIDGE_ACTION_ASSIST ? ": the phone's assistant" : "");
     } else if (action == BRIDGE_ACTION_JOURNAL_END) {
         bool was = atomic_exchange_explicit(&s_journal, false, memory_order_acq_rel);
         atomic_store_explicit(&s_journal_end_ms, now_ms() | 1U, memory_order_release);
+        update_call_route();
         uint32_t expected = atomic_load_explicit(&s_journal_action, memory_order_acquire) + 1U;
         bool unsent = atomic_compare_exchange_strong(&s_action_pending, &expected, 0U);
         ESP_LOGI(TAG, "JOURNAL end from the car (id=%u)%s%s", command->id,
@@ -1248,14 +1254,24 @@ bool s31_bt_call_test(const char *target, const char *verb, const char *arg)
 }
 #endif
 
+/* The phone's audio link reaches the car only on the call route. The assistant has no call
+ * on the phone (voice recognition only), so its session takes the call route itself: the
+ * car hears the answer while the assistant's link is open, and silence (not music) in the
+ * gap between listening and answering (rig 12-13: before this the answer never reached the
+ * car's call audio). */
 static void update_call_route(void)
 {
-    bool active = s_call_present || s_call_setup;
+    /* Called from the Bluetooth task, the worker and the link task (session start/end). */
+    static portMUX_TYPE route_mux = portMUX_INITIALIZER_UNLOCKED;
+    taskENTER_CRITICAL(&route_mux);
+    bool active = s_call_present || s_call_setup ||
+                  (atomic_load_explicit(&s_journal, memory_order_acquire) && journal_is_assist());
     if (active != s_call_route_active) {
         s_call_route_active = active;
         s31_gateway_apply_session_event(active ? BRIDGE_SESSION_EVENT_CALL_STARTED
                                                : BRIDGE_SESSION_EVENT_CALL_ENDED);
     }
+    taskEXIT_CRITICAL(&route_mux);
 }
 
 static void hfp_incoming_data_callback(const uint8_t *data, uint32_t length)
