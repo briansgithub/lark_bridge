@@ -41,7 +41,8 @@ final class CommandMap {
         String what() {
             if (isFixed(n)) {
                 return n == J.ACTION_JOURNAL ? "voice journal (built in)"
-                        : n == J.ACTION_PLAN ? "plan to Neon Relay (built in)" : "ends a journal (reserved)";
+                        : n == J.ACTION_PLAN ? "plan to Neon Relay (built in)"
+                        : n == J.ACTION_ASSIST ? "phone's assistant, Gemini (built in)" : "ends a journal (reserved)";
             }
             if (task.isEmpty()) return "no task";
             return task + (term.isEmpty() ? "" : " (" + term + ")");
@@ -51,7 +52,7 @@ final class CommandMap {
     private CommandMap() {}
 
     static boolean isFixed(int n) {
-        return n == J.ACTION_JOURNAL || n == J.ACTION_JOURNAL_END || n == J.ACTION_PLAN;
+        return n == J.ACTION_JOURNAL || n == J.ACTION_JOURNAL_END || n == J.ACTION_PLAN || n == J.ACTION_ASSIST;
     }
 
     static String two(int n) {
@@ -130,20 +131,23 @@ final class CommandMap {
     }
 
     /* Layout of the saved map. 1: the journal was 04/05. 2: the journal is 00/01. 3: 02 is the
-     * built-in Plan tag. */
-    private static final int LAYOUT = 3;
+     * built-in Plan tag. 4: 13 is the built-in Gemini tag. */
+    private static final int LAYOUT = 4;
 
     /**
      * Layout 1 -> 2: entries saved at 00/01 (now the journal's) move to 04/05 (the journal's old
      * numbers: 01 -> 04, 00 -> 05) when free. One that cannot move is logged and kept in the
      * "commands_dropped" setting, never lost silently. The old JSON stays in "commands_v1".
      * Layout 2 -> 3: an entry at 02 (now the Plan tag; Quiet Mode by default) moves to 05.
+     * Layout 3 -> 4: an entry at 13 (now the Gemini tag) moves to the first free number after it;
+     * one already labelled "Gemini" (set up by hand for the tag) is simply replaced by the built-in.
      */
     private static void migrate(Context ctx, String raw, int layout) {
         JSONObject dropped = new JSONObject();
         try {
             JSONObject o = new JSONObject(raw);
-            int[][] moves = layout < 2 ? new int[][] {{1, 4}, {0, 5}, {2, 5}} : new int[][] {{2, 5}};
+            int[][] moves = layout < 2 ? new int[][] {{1, 4}, {0, 5}, {2, 5}}
+                    : layout < 3 ? new int[][] {{2, 5}} : new int[0][];
             for (int[] m : moves) {
                 String from = String.valueOf(m[0]);
                 String to = String.valueOf(m[1]);
@@ -158,6 +162,34 @@ final class CommandMap {
                     o.put(to, c);
                     J.log("commands_migrate_moved", "from", two(m[0]), "to", two(m[1]), "label",
                             c.optString("label"));
+                }
+            }
+            String assist = String.valueOf(J.ACTION_ASSIST);
+            if (o.has(assist)) {
+                JSONObject c = o.getJSONObject(assist);
+                if ("gemini".equalsIgnoreCase(c.optString("label").trim()) && c.optString("task").trim().isEmpty()) {
+                    o.remove(assist);
+                    J.log("commands_migrate_builtin", "slot", two(J.ACTION_ASSIST), "label", c.optString("label"));
+                } else {
+                    int to = -1;
+                    for (int n = J.ACTION_ASSIST + 1; n <= LAST && to < 0; n++) {
+                        if (!o.has(String.valueOf(n))) to = n;
+                    }
+                    if (to < 0) {
+                        for (int n = 3; n < J.ACTION_ASSIST && to < 0; n++) {
+                            if (!o.has(String.valueOf(n))) to = n;
+                        }
+                    }
+                    o.remove(assist);
+                    if (to < 0) {
+                        dropped.put(assist, c);
+                        J.log("commands_migrate_dropped", "from", two(J.ACTION_ASSIST), "label",
+                                c.optString("label"), "why", "no free number");
+                    } else {
+                        o.put(String.valueOf(to), c);
+                        J.log("commands_migrate_moved", "from", two(J.ACTION_ASSIST), "to", two(to), "label",
+                                c.optString("label"));
+                    }
                 }
             }
             android.content.SharedPreferences.Editor ed = J.prefs(ctx).edit()
@@ -202,6 +234,7 @@ final class CommandMap {
         l.add(new Cmd(J.ACTION_JOURNAL, "Journal", "", ""));
         l.add(new Cmd(J.ACTION_JOURNAL_END, "Journal End (reserved)", "", ""));
         l.add(new Cmd(J.ACTION_PLAN, "Plan", "", ""));
+        l.add(new Cmd(J.ACTION_ASSIST, "Gemini", "", ""));
         l.sort((a, b) -> Integer.compare(a.n, b.n));
         return l;
     }

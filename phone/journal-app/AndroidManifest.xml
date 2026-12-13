@@ -17,6 +17,7 @@
 
     <!-- normal -->
     <uses-permission android:name="android.permission.MANAGE_OWN_CALLS" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
     <uses-permission android:name="android.permission.VIBRATE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
@@ -26,6 +27,10 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <!-- Android 14+ background microphone FGS exemption: when granted ("Display over other apps"
+         or `appops set dev.larkbridge.journal SYSTEM_ALERT_WINDOW allow`), BootReceiver gets
+         microphone|phoneCall|connectedDevice (0x94) automatically after reboots and updates. -->
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <!-- runtime -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
@@ -63,6 +68,14 @@
             android:windowSoftInputMode="adjustResize" />
 
         <activity
+            android:name=".MicUnlockActivity"
+            android:exported="false"
+            android:theme="@style/Theme.LarkBridge.Quick"
+            android:taskAffinity=""
+            android:excludeFromRecents="true"
+            android:noHistory="true" />
+
+        <activity
             android:name=".MainActivity"
             android:exported="true"
             android:windowSoftInputMode="adjustResize">
@@ -72,8 +85,9 @@
             </intent-filter>
         </activity>
 
-        <!-- "Quick Journal": a second launcher entry with no UI, for Quick Tap > Open app. It starts (or, if
-             one is recording, stops) a phone-mic journal session in JournalService and finishes. -->
+        <!-- "Quick Journal": a second launcher entry for Quick Tap > Open app and the Quick Settings
+             tile. Starts a phone-mic session and shows a live recording overlay with Stop & save
+             (or stops & saves if invoked again while already recording). -->
         <!-- Quick Settings tile "Quick Journal" (Edit tiles, drag it in): opens QuickJournalActivity. -->
         <service
             android:name=".QuickJournalTile"
@@ -93,6 +107,7 @@
             android:icon="@mipmap/ic_quick_journal"
             android:roundIcon="@mipmap/ic_quick_journal"
             android:theme="@style/Theme.LarkBridge.Quick"
+            android:launchMode="singleTop"
             android:exported="true"
             android:taskAffinity=""
             android:excludeFromRecents="true"
@@ -102,6 +117,16 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <!-- Starts JournalService after a reboot or an app update (BootReceiver). -->
+        <receiver
+            android:name=".BootReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
 
         <!-- Test hooks for adb only: android.permission.DUMP is held by the shell, not by apps. -->
         <receiver

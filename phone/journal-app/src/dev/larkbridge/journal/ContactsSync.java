@@ -69,11 +69,18 @@ final class ContactsSync {
             if (c != null && c.moveToFirst()) account = c.getString(0);
         }
 
-        Map<Integer, Long> existing = findExisting(cr);
+        Map<Integer, List<Long>> existing = findExisting(cr);
         Map<Integer, String> existingNames = new HashMap<>();
-        for (Map.Entry<Integer, Long> e : existing.entrySet()) {
-            String cur = currentName(cr, e.getValue());
-            existingNames.put(e.getKey(), cur == null ? "" : cur);
+        Set<Integer> mixedNames = new TreeSet<>();
+        for (Map.Entry<Integer, List<Long>> e : existing.entrySet()) {
+            String first = null;
+            for (long raw : e.getValue()) {
+                String cur = currentName(cr, raw);
+                cur = cur == null ? "" : cur;
+                if (first == null) first = cur;
+                else if (!first.equals(cur)) mixedNames.add(e.getKey());
+            }
+            existingNames.put(e.getKey(), first == null ? "" : first);
         }
 
         List<CommandMap.Cmd> cmds = CommandMap.load(ctx);
@@ -88,7 +95,7 @@ final class ContactsSync {
             int n = w.getKey();
             if (!existing.containsKey(n)) {
                 toCreate.add(n);
-            } else if (!w.getValue().equals(existingNames.get(n))) {
+            } else if (!w.getValue().equals(existingNames.get(n)) || mixedNames.contains(n)) {
                 toRename.add(n);
             }
         }
@@ -96,15 +103,17 @@ final class ContactsSync {
             if (!wanted.containsKey(n)) {
                 if (!CommandMap.isFixed(n)) readyUnassigned.add(n);
                 String expected = CommandMap.two(n) + " Unassigned";
-                if (!expected.equals(existingNames.get(n))) toRename.add(n);
+                if (!expected.equals(existingNames.get(n)) || mixedNames.contains(n)) toRename.add(n);
             }
         }
         return new SyncReport(true, account != null, existing.size(), toCreate, toRename,
                 readyUnassigned, existingNames);
     }
 
-    private static Map<Integer, Long> findExisting(ContentResolver cr) {
-        Map<Integer, Long> existing = new HashMap<>();
+    /** Number -> every raw contact that carries it (a contact made on two phones of one Google
+     *  account syncs back as two raw contacts; each must be renamed, or one keeps a stale name). */
+    private static Map<Integer, List<Long>> findExisting(ContentResolver cr) {
+        Map<Integer, List<Long>> existing = new HashMap<>();
         try (Cursor c = cr.query(Data.CONTENT_URI, new String[] {Data.RAW_CONTACT_ID, Phone.NUMBER},
                 Data.MIMETYPE + "=?", new String[] {Phone.CONTENT_ITEM_TYPE}, null)) {
             while (c != null && c.moveToNext()) {
@@ -112,7 +121,9 @@ final class ContactsSync {
                 if (digits.length() == 11 && digits.startsWith("1")) digits = digits.substring(1);
                 String local = digits.length() == 10 ? digits.substring(3) : digits;
                 if (local.length() == 7 && local.startsWith("55501")) {
-                    existing.put(Integer.parseInt(local.substring(5)), c.getLong(0));
+                    List<Long> raws = existing.computeIfAbsent(Integer.parseInt(local.substring(5)),
+                            k -> new ArrayList<>());
+                    if (!raws.contains(c.getLong(0))) raws.add(c.getLong(0));
                 }
             }
         }
@@ -131,7 +142,7 @@ final class ContactsSync {
         }
 
         /* Existing 555-01NN contacts: number -> raw contact id. */
-        Map<Integer, Long> existing = findExisting(cr);
+        Map<Integer, List<Long>> existing = findExisting(cr);
 
         int created = 0, renamed = 0;
         ArrayList<ContentProviderOperation> ops = new ArrayList<>();
@@ -144,8 +155,8 @@ final class ContactsSync {
         for (Map.Entry<Integer, String> w : wanted.entrySet()) {
             int n = w.getKey();
             String name = w.getValue();
-            Long raw = existing.get(n);
-            if (raw == null) {
+            List<Long> raws = existing.get(n);
+            if (raws == null) {
                 int back = ops.size();
                 ops.add(ContentProviderOperation.newInsert(RawContacts.CONTENT_URI)
                         .withValue(RawContacts.ACCOUNT_TYPE, account == null ? null : "com.google")
@@ -165,22 +176,25 @@ final class ContactsSync {
                         .withValue(Data.MIMETYPE, Organization.CONTENT_ITEM_TYPE)
                         .withValue(Organization.COMPANY, CommandMap.CONTACT_ORG).build());
                 created++;
-            } else if (!name.equals(currentName(cr, raw))) {
-                ContentValues v = new ContentValues();
-                v.put(StructuredName.DISPLAY_NAME, name);
-                v.put(StructuredName.GIVEN_NAME, name);
-                v.putNull(StructuredName.FAMILY_NAME);
-                v.putNull(StructuredName.MIDDLE_NAME);
-                int rows = cr.update(Data.CONTENT_URI, v, Data.RAW_CONTACT_ID + "=? AND " + Data.MIMETYPE + "=?",
-                        new String[] {String.valueOf(raw), StructuredName.CONTENT_ITEM_TYPE});
-                if (rows == 0) {
-                    ops.add(ContentProviderOperation.newInsert(Data.CONTENT_URI)
-                            .withValue(Data.RAW_CONTACT_ID, raw)
-                            .withValue(Data.MIMETYPE, StructuredName.CONTENT_ITEM_TYPE)
-                            .withValue(StructuredName.DISPLAY_NAME, name)
-                            .withValue(StructuredName.GIVEN_NAME, name).build());
+            } else {
+                for (long raw : raws) {
+                    if (name.equals(currentName(cr, raw))) continue;
+                    ContentValues v = new ContentValues();
+                    v.put(StructuredName.DISPLAY_NAME, name);
+                    v.put(StructuredName.GIVEN_NAME, name);
+                    v.putNull(StructuredName.FAMILY_NAME);
+                    v.putNull(StructuredName.MIDDLE_NAME);
+                    int rows = cr.update(Data.CONTENT_URI, v, Data.RAW_CONTACT_ID + "=? AND " + Data.MIMETYPE + "=?",
+                            new String[] {String.valueOf(raw), StructuredName.CONTENT_ITEM_TYPE});
+                    if (rows == 0) {
+                        ops.add(ContentProviderOperation.newInsert(Data.CONTENT_URI)
+                                .withValue(Data.RAW_CONTACT_ID, raw)
+                                .withValue(Data.MIMETYPE, StructuredName.CONTENT_ITEM_TYPE)
+                                .withValue(StructuredName.DISPLAY_NAME, name)
+                                .withValue(StructuredName.GIVEN_NAME, name).build());
+                    }
+                    renamed++;
                 }
-                renamed++;
             }
         }
         try {

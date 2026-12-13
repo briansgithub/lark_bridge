@@ -10,6 +10,7 @@ import android.content.pm.PackageManager;
 import android.content.res.ColorStateList;
 import android.graphics.Color;
 import android.net.Uri;
+import android.provider.Settings;
 import android.text.InputType;
 import android.text.TextUtils;
 import android.view.Gravity;
@@ -23,7 +24,6 @@ import android.widget.TextView;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Locale;
 
 /**
  * Clean, minimal Journal dashboard matching the original app's core priorities:
@@ -45,6 +45,8 @@ final class JournalView {
     private LinearLayout permBanner;
     private TextView permSummary;
     private LinearLayout heroCard;
+    private LinearLayout heroIdleGroup;
+    private Ui.RecordingPanel recordingPanel;
     private FrameLayout heroIconWrap;
     private ImageView heroIcon;
     private TextView heroTitle;
@@ -53,6 +55,7 @@ final class JournalView {
     private TextView metricLast;
     private TextView metricDoc;
     private LinearLayout heroActions;
+    private boolean hostVisible = true;
 
     private TextView cmdsSub;
 
@@ -62,10 +65,12 @@ final class JournalView {
     private View docRowDivider;
 
     private long testEndAtMs;
+    private boolean testStarted;
     private final Runnable stopTest = () -> {
         testEndAtMs = 0;
+        testStarted = false;
         JournalService s = JournalService.instance;
-        if (s != null && s.isRecording()) s.onAction(J.ACTION_JOURNAL_END, "test button");
+        if (s != null && s.isCarSessionActive()) s.onAction(J.ACTION_JOURNAL_END, "test button");
         refresh();
     };
 
@@ -100,6 +105,13 @@ final class JournalView {
     }
 
     View view() { return root; }
+
+    void setHostVisible(boolean visible) {
+        hostVisible = visible;
+        if (!visible && recordingPanel != null) {
+            recordingPanel.setPulsing(false);
+        }
+    }
 
     boolean isLiveTicking() {
         JournalService s = JournalService.instance;
@@ -188,6 +200,20 @@ final class JournalView {
         heroCard = Ui.card(act, p, p.surfaceContainer, 24f);
         heroCard.setPadding(Ui.dp(act, 18), Ui.dp(act, 18), Ui.dp(act, 18), Ui.dp(act, 18));
 
+        recordingPanel = new Ui.RecordingPanel(act, p, null, v -> {
+            root.removeCallbacks(stopTest);
+            testEndAtMs = 0;
+            testStarted = false;
+            JournalService s = JournalService.instance;
+            if (s != null) s.stopRecording("stop button");
+            refresh();
+        });
+        recordingPanel.root.setVisibility(View.GONE);
+        heroCard.addView(recordingPanel.root);
+
+        heroIdleGroup = new LinearLayout(act);
+        heroIdleGroup.setOrientation(LinearLayout.VERTICAL);
+
         LinearLayout top = new LinearLayout(act);
         top.setOrientation(LinearLayout.HORIZONTAL);
         top.setGravity(Gravity.CENTER_VERTICAL);
@@ -212,11 +238,11 @@ final class JournalView {
         titles.addView(heroTitle);
         titles.addView(heroSubtitle);
         top.addView(titles, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        heroCard.addView(top);
+        heroIdleGroup.addView(top);
 
-        heroCard.addView(Ui.spacer(act, 16));
-        heroCard.addView(Ui.divider(act, p));
-        heroCard.addView(Ui.spacer(act, 12));
+        heroIdleGroup.addView(Ui.spacer(act, 16));
+        heroIdleGroup.addView(Ui.divider(act, p));
+        heroIdleGroup.addView(Ui.spacer(act, 12));
 
         LinearLayout metrics = new LinearLayout(act);
         metrics.setOrientation(LinearLayout.HORIZONTAL);
@@ -244,15 +270,16 @@ final class JournalView {
         metrics.addView(m1, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         metrics.addView(m2, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         metrics.addView(m3, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        heroCard.addView(metrics);
+        heroIdleGroup.addView(metrics);
 
-        heroCard.addView(Ui.spacer(act, 14));
+        heroIdleGroup.addView(Ui.spacer(act, 14));
 
         heroActions = new LinearLayout(act);
         heroActions.setOrientation(LinearLayout.HORIZONTAL);
         heroActions.setGravity(Gravity.CENTER_VERTICAL);
-        heroCard.addView(heroActions);
+        heroIdleGroup.addView(heroActions);
 
+        heroCard.addView(heroIdleGroup);
         return heroCard;
     }
 
@@ -449,6 +476,15 @@ final class JournalView {
         }
     }
 
+    private void openOverlaySettings() {
+        try {
+            act.startActivity(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                    Uri.parse("package:" + act.getPackageName())));
+        } catch (Exception e) {
+            host.showToast("Couldn't open Display over other apps");
+        }
+    }
+
     // ---------------------------------------------------------------- refresh
 
     void refresh() {
@@ -470,95 +506,132 @@ final class JournalView {
         }
 
         JournalService s = JournalService.instance;
-        boolean recording = s != null && s.isRecording();
+        RecordingKind kind = s != null ? s.recordingKind() : RecordingKind.NONE;
+        boolean recording = kind.isRecording();
         int transcribing = s != null ? s.transcribingCount() : 0;
         int pending = s != null ? s.pendingUploads() : 0;
         String url = J.url(act);
         boolean urlSet = !url.isEmpty();
 
-        if (s == null) {
-            statusBadge.setText("Stopped");
-            statusBadge.setTextColor(p.statusWarn);
-            statusBadge.setBackground(Ui.roundBg(act, p.statusWarnContainer, 12f));
-            heroCard.setBackground(Ui.roundStrokeBg(act, p.surfaceContainer,
-                    Ui.withAlpha(p.outlineVariant, 90), 0.75f, 24f));
-            heroIconWrap.setBackground(Ui.roundBg(act, p.statusWarnContainer, 15f));
-            heroIcon.setImageResource(R.drawable.ic_warning);
-            heroIcon.setImageTintList(ColorStateList.valueOf(p.statusWarn));
-            heroTitle.setText("Service stopped");
-            heroSubtitle.setText("Allow permissions to listen for bridge");
-        } else if (recording) {
-            long sec = s.recordingSeconds();
-            String mmss = String.format(Locale.US, "%02d:%02d", sec / 60, sec % 60);
-            statusBadge.setText("Recording");
-            statusBadge.setTextColor(p.onErrorContainer);
-            statusBadge.setBackground(Ui.roundBg(act, p.errorContainer, 12f));
-            heroCard.setBackground(Ui.roundStrokeBg(act, p.errorContainer,
-                    Ui.withAlpha(p.error, 120), 1f, 24f));
-            heroIconWrap.setBackground(Ui.roundBg(act, p.error, 15f));
-            heroIcon.setImageResource(R.drawable.ic_mic);
-            heroIcon.setImageTintList(ColorStateList.valueOf(p.onError));
-            heroTitle.setText("Recording · " + mmss);
-            heroSubtitle.setText(s.isRecorderRouted() ? "Bluetooth SCO active" : "Connecting SCO…");
-        } else if (transcribing > 0) {
-            statusBadge.setText("Transcribing");
-            statusBadge.setTextColor(p.statusWarn);
-            statusBadge.setBackground(Ui.roundBg(act, p.statusWarnContainer, 12f));
-            heroCard.setBackground(Ui.roundStrokeBg(act, p.surfaceContainer,
-                    Ui.withAlpha(p.outlineVariant, 90), 0.75f, 24f));
-            heroIconWrap.setBackground(Ui.roundBg(act, p.tertiaryContainer, 15f));
-            heroIcon.setImageResource(R.drawable.ic_mic);
-            heroIcon.setImageTintList(ColorStateList.valueOf(p.onTertiaryContainer));
-            heroTitle.setText("Transcribing…");
-            heroSubtitle.setText("On-device speech recognition");
-        } else {
-            statusBadge.setText("Ready");
-            statusBadge.setTextColor(p.statusOk);
-            statusBadge.setBackground(Ui.roundBg(act, p.statusOkContainer, 12f));
-            heroCard.setBackground(Ui.roundStrokeBg(act, p.surfaceContainer,
-                    Ui.withAlpha(p.outlineVariant, 90), 0.75f, 24f));
-            heroIconWrap.setBackground(Ui.roundBg(act, p.primaryContainer, 15f));
-            heroIcon.setImageResource(R.drawable.ic_mic);
-            heroIcon.setImageTintList(ColorStateList.valueOf(p.onPrimaryContainer));
-            heroTitle.setText("Listening");
-            heroSubtitle.setText("Car tag " + CommandMap.formatShortPhone(J.ACTION_JOURNAL));
+        if (recording && testEndAtMs > 0) {
+            testStarted = true;
+        } else if (!recording && (testStarted || (testEndAtMs > 0 && testEndAtMs <= System.currentTimeMillis()))) {
+            root.removeCallbacks(stopTest);
+            testEndAtMs = 0;
+            testStarted = false;
         }
 
-        metricQueued.setText(pending == 0 ? "0" : String.valueOf(pending));
-        metricQueued.setTextColor(pending > 0 ? p.statusWarn : p.onSurface);
-
-        String last = s != null ? s.lastResultText() : "—";
-        if (last.startsWith("saved ")) last = last.substring(6);
-        else if ("none yet".equalsIgnoreCase(last)) last = "None";
-        metricLast.setText(last);
-
-        metricDoc.setText(urlSet ? "Connected" : "Not set");
-        metricDoc.setTextColor(urlSet ? p.statusOk : p.statusWarn);
-
-        heroActions.removeAllViews();
         if (recording) {
-            long rem = Math.max(0, (testEndAtMs - System.currentTimeMillis() + 999) / 1000);
-            String lbl = testEndAtMs > 0 && rem > 0 ? "Stop (" + rem + "s)" : "Stop";
-            heroActions.addView(Ui.pillButton(act, lbl, R.drawable.ic_stop, p.error, p.onError, 0,
-                    Ui.withAlpha(p.onError, 50), 42, v -> {
-                        root.removeCallbacks(stopTest);
-                        testEndAtMs = 0;
-                        if (s != null) s.onAction(J.ACTION_JOURNAL_END, "stop button");
-                        refresh();
-                    }));
+            long sec = s.recordingSeconds();
+            String mmss = RecordingKind.formatElapsed(sec);
+            statusBadge.setText("REC " + mmss);
+            statusBadge.setTextColor(p.recOnAccent);
+            statusBadge.setBackground(Ui.roundBg(act, p.recAccent, 12f));
+            heroCard.setBackground(Ui.roundStrokeBg(act, p.recContainer, p.recAccent, 2f, 24f));
+            heroIdleGroup.setVisibility(View.GONE);
+            recordingPanel.root.setVisibility(View.VISIBLE);
+            long rem = Math.max(0L, (testEndAtMs - System.currentTimeMillis() + 999L) / 1000L);
+            String stopLabel = kind.isCar() && testEndAtMs > 0 && rem > 0
+                    ? "Stop & save (" + rem + "s)" : "Stop & save";
+            recordingPanel.update(kind, sec, Ui.recordingSubtitle(s, kind), stopLabel);
+            recordingPanel.setPulsing(hostVisible);
         } else {
-            heroActions.addView(Ui.tonalButton(act, p, "Test 10 s journal", R.drawable.ic_play, v -> {
-                JournalService svc = JournalService.instance;
-                if (svc == null) {
-                    host.showToast("Allow permissions first");
-                    return;
+            recordingPanel.setPulsing(false);
+            recordingPanel.root.setVisibility(View.GONE);
+            heroIdleGroup.setVisibility(View.VISIBLE);
+            if (s == null) {
+                statusBadge.setText("Stopped");
+                statusBadge.setTextColor(p.statusWarn);
+                statusBadge.setBackground(Ui.roundBg(act, p.statusWarnContainer, 12f));
+                heroCard.setBackground(Ui.roundStrokeBg(act, p.surfaceContainer,
+                        Ui.withAlpha(p.outlineVariant, 90), 0.75f, 24f));
+                heroIconWrap.setBackground(Ui.roundBg(act, p.statusWarnContainer, 15f));
+                heroIcon.setImageResource(R.drawable.ic_warning);
+                heroIcon.setImageTintList(ColorStateList.valueOf(p.statusWarn));
+                heroTitle.setText("Service stopped");
+                heroSubtitle.setText("Allow permissions to listen for bridge");
+            } else if (!s.hasMicrophone()) {
+                statusBadge.setText("Mic locked");
+                statusBadge.setTextColor(p.statusWarn);
+                statusBadge.setBackground(Ui.roundBg(act, p.statusWarnContainer, 12f));
+                heroCard.setBackground(Ui.roundStrokeBg(act, p.statusWarnContainer,
+                        Ui.withAlpha(p.statusWarn, 90), 1f, 24f));
+                heroIconWrap.setBackground(Ui.roundBg(act, p.statusWarnContainer, 15f));
+                heroIcon.setImageResource(R.drawable.ic_warning);
+                heroIcon.setImageTintList(ColorStateList.valueOf(p.statusWarn));
+                heroTitle.setText("Enable mic for car");
+                heroSubtitle.setText("Restarted in background — tap Enable mic");
+            } else if (transcribing > 0) {
+                statusBadge.setText("Transcribing");
+                statusBadge.setTextColor(p.statusWarn);
+                statusBadge.setBackground(Ui.roundBg(act, p.statusWarnContainer, 12f));
+                heroCard.setBackground(Ui.roundStrokeBg(act, p.surfaceContainer,
+                        Ui.withAlpha(p.outlineVariant, 90), 0.75f, 24f));
+                heroIconWrap.setBackground(Ui.roundBg(act, p.tertiaryContainer, 15f));
+                heroIcon.setImageResource(R.drawable.ic_mic);
+                heroIcon.setImageTintList(ColorStateList.valueOf(p.onTertiaryContainer));
+                heroTitle.setText("Transcribing…");
+                heroSubtitle.setText("On-device speech recognition");
+            } else {
+                statusBadge.setText("Ready");
+                statusBadge.setTextColor(p.statusOk);
+                statusBadge.setBackground(Ui.roundBg(act, p.statusOkContainer, 12f));
+                heroCard.setBackground(Ui.roundStrokeBg(act, p.surfaceContainer,
+                        Ui.withAlpha(p.outlineVariant, 90), 0.75f, 24f));
+                heroIconWrap.setBackground(Ui.roundBg(act, p.primaryContainer, 15f));
+                heroIcon.setImageResource(R.drawable.ic_mic);
+                heroIcon.setImageTintList(ColorStateList.valueOf(p.onPrimaryContainer));
+                heroTitle.setText("Listening");
+                heroSubtitle.setText("Car tag " + CommandMap.formatShortPhone(J.ACTION_JOURNAL));
+            }
+
+            metricQueued.setText(pending == 0 ? "0" : String.valueOf(pending));
+            metricQueued.setTextColor(pending > 0 ? p.statusWarn : p.onSurface);
+
+            String last = s != null ? s.lastResultText() : "—";
+            if (last.startsWith("saved ")) last = last.substring(6);
+            else if ("none yet".equalsIgnoreCase(last)) last = "None";
+            metricLast.setText(last);
+
+            metricDoc.setText(urlSet ? "Connected" : "Not set");
+            metricDoc.setTextColor(urlSet ? p.statusOk : p.statusWarn);
+
+            heroActions.removeAllViews();
+            if (s != null && !s.hasMicrophone()) {
+                heroActions.addView(Ui.filledButton(act, p, "Enable mic", R.drawable.ic_mic, v -> {
+                    s.ensureMicrophone();
+                    refresh();
+                    host.showToast(s.hasMicrophone() ? "Microphone ready" : "Could not claim microphone");
+                }));
+                if (!Settings.canDrawOverlays(act)) {
+                    LinearLayout overlayBtn = Ui.outlinedButton(act, p, "Auto after reboot", 0, v -> openOverlaySettings());
+                    LinearLayout.LayoutParams olp = new LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                    olp.leftMargin = Ui.dp(act, 10);
+                    heroActions.addView(overlayBtn, olp);
                 }
-                testEndAtMs = System.currentTimeMillis() + 10_000L;
-                svc.onAction(J.ACTION_JOURNAL, "test button");
-                root.removeCallbacks(stopTest);
-                root.postDelayed(stopTest, 10_000L);
-                refresh();
-            }));
+            } else {
+                heroActions.addView(Ui.tonalButton(act, p, "Test 10 s journal", R.drawable.ic_play, v -> {
+                    JournalService svc = JournalService.instance;
+                    if (svc == null) {
+                        host.showToast("Allow permissions first");
+                        return;
+                    }
+                    testEndAtMs = System.currentTimeMillis() + 10_000L;
+                    testStarted = false;
+                    svc.onAction(J.ACTION_JOURNAL, "test button");
+                    root.removeCallbacks(stopTest);
+                    root.postDelayed(stopTest, 10_000L);
+                    refresh();
+                }));
+                if (!Settings.canDrawOverlays(act)) {
+                    LinearLayout overlayBtn = Ui.outlinedButton(act, p, "Auto after reboot", 0, v -> openOverlaySettings());
+                    LinearLayout.LayoutParams olp = new LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                    olp.leftMargin = Ui.dp(act, 10);
+                    heroActions.addView(overlayBtn, olp);
+                }
+            }
             if (pending > 0 && urlSet) {
                 LinearLayout flushBtn = Ui.filledButton(act, p, "Upload", R.drawable.ic_sync, v -> {
                     if (s != null) s.flush();
