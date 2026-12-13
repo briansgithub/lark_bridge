@@ -711,7 +711,7 @@ static bool journal_is_assist(void)
 /* The Gemini tag: start the phone's assistant as a headset's assistant button does (AT+BVRA=1).
  * The phone answers OK (no +BVRA: 1 follows), opens its audio link and sends +BVRA: 0 when the
  * assistant ends. The OK is handled like the XAPL's (s_action_await_reply). */
-static void phone_assist_send(void)
+static void phone_assist_now(void)
 {
     uint32_t sent_ms = now_ms();
     atomic_store_explicit(&s_action_last, (uint32_t)BRIDGE_ACTION_ASSIST, memory_order_release);
@@ -725,6 +725,28 @@ static void phone_assist_send(void)
     if (result != ESP_OK) {
         atomic_store_explicit(&s_action_await_reply, false, memory_order_release);
     }
+}
+
+/* The phone refuses AT+BVRA=1 (ERROR) while its audio link is open, e.g. an earlier answer still
+ * playing after its session ended (9 Pro rig 12-13). With no call on the phone, close that link
+ * first and start the assistant once it is down (phone_action_tick). */
+#define S31_ASSIST_CLEAR_MS 1200U
+static _Atomic uint32_t s_assist_after_ms; /* 0, or when the held AT+BVRA=1 is due */
+
+static void phone_assist_send(void)
+{
+    esp_bd_addr_t peer;
+    if (atomic_load_explicit(&s_hfp_audio_connected, memory_order_acquire) && !s_call_present &&
+        !s_call_setup && upstream_snapshot(peer)) {
+        atomic_store_explicit(&s_assist_after_ms, (now_ms() + S31_ASSIST_CLEAR_MS) | 1U,
+                              memory_order_release);
+        ESP_LOGW(TAG, "ASSIST the phone's audio link is still open with no call: closing it, "
+                      "AT+BVRA=1 in %u ms: %s",
+                 S31_ASSIST_CLEAR_MS, esp_err_to_name(esp_hf_client_disconnect_audio(peer)));
+        return;
+    }
+    atomic_store_explicit(&s_assist_after_ms, 0U, memory_order_release);
+    phone_assist_now();
 }
 
 /* Sends an action now: the assistant's start goes as AT+BVRA=1, every other one as XAPL. */
@@ -874,6 +896,13 @@ bool s31_bt_phone_action_wants_hfp(void)
 /* Worker tick: send a waiting action once HFP is up (or give up), then the rest level. */
 static void phone_action_tick(uint32_t current_ms)
 {
+    uint32_t assist_at = atomic_load_explicit(&s_assist_after_ms, memory_order_acquire);
+    if (assist_at != 0U && (int32_t)(current_ms - assist_at) >= 0) {
+        atomic_store_explicit(&s_assist_after_ms, 0U, memory_order_release);
+        if (atomic_load_explicit(&s_journal, memory_order_acquire) && journal_is_assist()) {
+            phone_assist_now(); /* once: the phone answers ERROR if its link is still open */
+        }
+    }
     uint32_t beep_at = atomic_load_explicit(&s_journal_beep_at_ms, memory_order_acquire);
     if (beep_at != 0U && (int32_t)(current_ms - beep_at) >= 0) {
         atomic_store_explicit(&s_journal_beep_at_ms, 0U, memory_order_release);
