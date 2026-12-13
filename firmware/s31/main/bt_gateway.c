@@ -736,6 +736,21 @@ static void phone_assist_now(void)
 #define S31_ASSIST_CLEAR_MS 1200U
 static _Atomic uint32_t s_assist_after_ms; /* 0, or when the held AT+BVRA=1 is due */
 
+/* After the car hangs up mid-answer, the 9 Pro's Gemini keeps its window up and finishes the
+ * answer as media: play status playing with a zero-length track, heard by the car as music
+ * (rig 12-13, 3 of 3). One AVRCP pause silences it. Real music has a length, so only that
+ * "track" in the few seconds after the hang-up is paused. */
+#define S31_ASSIST_HUSH_MS 5000U
+static _Atomic uint32_t s_assist_hush_until_ms; /* 0, or the end of the watch after a hang-up */
+static _Atomic bool s_assist_hush_due;          /* the worker sends the pause */
+static uint32_t s_assist_hush_origin = 0xa5510000U;
+
+/* Gemini's window left up that way makes the phone answer the next AT+BVRA=1 with ERROR, yet it
+ * opens its audio link ~0.1-0.2 s later and listens again (rig 12-13). So an ERROR fails the
+ * session only if no audio link follows within this time. */
+#define S31_ASSIST_ERROR_SCO_MS 1500U
+static _Atomic uint32_t s_assist_err_ms; /* 0, or when an ERROR'd start fails */
+
 static void phone_assist_send(void)
 {
     esp_bd_addr_t peer;
@@ -849,6 +864,7 @@ static esp_err_t phone_action_request(const bridge_call_command_t *command)
          * link is up and the car's call audio is open (Brian, car 12-12). */
         atomic_store_explicit(&s_journal_beeped, false, memory_order_release);
         atomic_store_explicit(&s_assist_vr_off, false, memory_order_release);
+        atomic_store_explicit(&s_assist_err_ms, 0U, memory_order_release);
         atomic_store_explicit(&s_journal_start_ms, now_ms(), memory_order_release);
         atomic_store_explicit(&s_journal, true, memory_order_release);
         ESP_LOGI(TAG, "JOURNAL start (action %u, id=%u)%s", action, command->id,
@@ -868,6 +884,8 @@ static esp_err_t phone_action_request(const bridge_call_command_t *command)
              * 12-07 found S31-side removal first never stalled the link; the phone then
              * answers a voice-off with ERROR, as its assistant has ended). */
             journal_close_audio("the car ended the assistant");
+            atomic_store_explicit(&s_assist_hush_until_ms, (now_ms() + S31_ASSIST_HUSH_MS) | 1U,
+                                  memory_order_release);
             return ESP_OK;
         }
         phone_action_send(action);
@@ -906,6 +924,20 @@ static void phone_action_tick(uint32_t current_ms)
         if (atomic_load_explicit(&s_journal, memory_order_acquire) && journal_is_assist()) {
             phone_assist_now(); /* once: the phone answers ERROR if its link is still open */
         }
+    }
+    uint32_t err_at = atomic_load_explicit(&s_assist_err_ms, memory_order_acquire);
+    if (err_at != 0U && (int32_t)(current_ms - err_at) >= 0 &&
+        atomic_exchange_explicit(&s_assist_err_ms, 0U, memory_order_acq_rel) != 0U) {
+        journal_fail(BRIDGE_CALL_RESULT_ERROR, "the phone answered ERROR", false);
+    }
+    uint32_t hush_until = atomic_load_explicit(&s_assist_hush_until_ms, memory_order_acquire);
+    if (hush_until != 0U && (int32_t)(current_ms - hush_until) >= 0) {
+        atomic_store_explicit(&s_assist_hush_until_ms, 0U, memory_order_release);
+    }
+    if (atomic_exchange_explicit(&s_assist_hush_due, false, memory_order_acq_rel)) {
+        ESP_LOGI(TAG, "ASSIST the ended assistant goes on as media: pausing it: %s",
+                 esp_err_to_name(s31_bt_send_avrcp(ESP_AVRC_PT_CMD_PAUSE, BRIDGE_KEY_TAP,
+                                                   ++s_assist_hush_origin)));
     }
     uint32_t beep_at = atomic_load_explicit(&s_journal_beep_at_ms, memory_order_acquire);
     if (beep_at != 0U && (int32_t)(current_ms - beep_at) >= 0) {
@@ -1309,6 +1341,12 @@ static void hfp_callback(esp_hf_client_cb_event_t event, esp_hf_client_cb_param_
             esp_hf_client_outgoing_data_ready();
             ESP_LOGI(TAG, "HFP audio connected at %lu Hz", (unsigned long)rate);
             if (atomic_load_explicit(&s_journal, memory_order_acquire)) {
+                if (atomic_exchange_explicit(&s_assist_err_ms, 0U, memory_order_acq_rel) != 0U) {
+                    atomic_store_explicit(&s_journal_live, true, memory_order_release);
+                    ESP_LOGI(TAG, "ASSIST the phone opened its audio link after the ERROR: its "
+                                  "assistant is listening");
+                    journal_result(BRIDGE_CALL_RESULT_OK, "the phone's assistant opened its audio link");
+                }
                 atomic_store_explicit(&s_journal_sco, true, memory_order_release);
                 uint32_t dropped = atomic_exchange_explicit(&s_journal_drop_ms, 0U, memory_order_acq_rel);
                 if (dropped != 0U) {
@@ -1421,7 +1459,14 @@ static void hfp_callback(esp_hf_client_cb_event_t event, esp_hf_client_cb_param_
             unsigned last = atomic_load_explicit(&s_action_last, memory_order_acquire);
             ESP_LOGI(TAG, "PHONEACTION phone answered %s", ok ? "OK" : "ERROR");
             if (bridge_call_action_session((int)last)) {
-                if (!ok) {
+                if (!ok && last == BRIDGE_ACTION_ASSIST &&
+                    atomic_load_explicit(&s_journal, memory_order_acquire) && journal_is_assist()) {
+                    atomic_store_explicit(&s_assist_err_ms, (now_ms() + S31_ASSIST_ERROR_SCO_MS) | 1U,
+                                          memory_order_release);
+                    ESP_LOGI(TAG, "ASSIST the phone answered ERROR (its assistant may still be up): "
+                                  "the session fails unless its audio link opens within %u ms",
+                             S31_ASSIST_ERROR_SCO_MS);
+                } else if (!ok) {
                     journal_fail(BRIDGE_CALL_RESULT_ERROR, "the phone answered ERROR", false);
                 } else if (atomic_load_explicit(&s_journal, memory_order_acquire)) {
                     atomic_store_explicit(&s_journal_sco_deadline_ms,
@@ -1647,6 +1692,12 @@ static void meta_handle_ct_event(esp_avrc_ct_cb_event_t event, esp_avrc_ct_cb_pa
         portEXIT_CRITICAL(&s_meta_mux);
         ESP_LOGI(TAG, "phone play status=%u len=%lu pos=%lu", status, (unsigned long)length,
                  (unsigned long)position);
+        uint32_t hush_until = atomic_load_explicit(&s_assist_hush_until_ms, memory_order_acquire);
+        if (status == ESP_AVRC_PLAYBACK_PLAYING && length == 0U && hush_until != 0U &&
+            (int32_t)(now_ms() - hush_until) < 0 &&
+            atomic_exchange_explicit(&s_assist_hush_until_ms, 0U, memory_order_acq_rel) != 0U) {
+            atomic_store_explicit(&s_assist_hush_due, true, memory_order_release); /* worker */
+        }
         break;
     }
     default:
