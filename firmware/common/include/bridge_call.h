@@ -113,7 +113,7 @@ int bridge_call_action_number(const char *number);
  * AT+BVRA=1 (as a headset's assistant button does) instead of the app; the assistant's own audio
  * link carries the talk both ways (it listens on one link, then answers on a new one). It ends
  * when the assistant finishes (its audio link stays closed for 8 s: ENDED) or on the car's
- * hang-up (ACTION "1"; the S31 closes the audio link).
+ * hang-up (ACTION "1"; the S31 closes the audio link, then stops the assistant: AT+BVRA=0).
  * Like the journal it plays the speak-now beep once the assistant's audio link is up. */
 #define BRIDGE_ACTION_ASSIST 13
 
