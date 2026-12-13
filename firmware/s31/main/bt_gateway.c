@@ -735,9 +735,6 @@ static void phone_assist_now(void)
  * first and start the assistant once it is down (phone_action_tick). */
 #define S31_ASSIST_CLEAR_MS 1200U
 static _Atomic uint32_t s_assist_after_ms; /* 0, or when the held AT+BVRA=1 is due */
-/* After the car's hang-up: AT+BVRA=0 this long after the assistant's audio link was closed. */
-#define S31_ASSIST_STOP_AFTER_MS 600U
-static _Atomic uint32_t s_assist_stop_ms; /* 0, or when that AT+BVRA=0 is due */
 
 static void phone_assist_send(void)
 {
@@ -867,13 +864,10 @@ static esp_err_t phone_action_request(const bridge_call_command_t *command)
             return ESP_OK; /* nothing on the phone to end */
         }
         if (journal_is_assist()) { /* (expected holds the pending value now: not the start) */
-            /* Close the assistant's audio link first (bench 12-07: S31-side removal first never
-             * stalled the link), then stop the assistant itself with AT+BVRA=0 once the link is
-             * down: closing the link alone leaves it running on the phone, which then answers
-             * the next AT+BVRA=1 with ERROR (9 Pro rig 12-13). */
+            /* Closing the assistant's audio link from here ends it (no AT+BVRA=0: the bench
+             * 12-07 found S31-side removal first never stalled the link; the phone then
+             * answers a voice-off with ERROR, as its assistant has ended). */
             journal_close_audio("the car ended the assistant");
-            atomic_store_explicit(&s_assist_stop_ms, (now_ms() + S31_ASSIST_STOP_AFTER_MS) | 1U,
-                                  memory_order_release);
             return ESP_OK;
         }
         phone_action_send(action);
@@ -911,23 +905,6 @@ static void phone_action_tick(uint32_t current_ms)
         atomic_store_explicit(&s_assist_after_ms, 0U, memory_order_release);
         if (atomic_load_explicit(&s_journal, memory_order_acquire) && journal_is_assist()) {
             phone_assist_now(); /* once: the phone answers ERROR if its link is still open */
-        }
-    }
-    uint32_t stop_at = atomic_load_explicit(&s_assist_stop_ms, memory_order_acquire);
-    if (stop_at != 0U && (int32_t)(current_ms - stop_at) >= 0) {
-        atomic_store_explicit(&s_assist_stop_ms, 0U, memory_order_release);
-        if (!atomic_load_explicit(&s_journal, memory_order_acquire) && phone_slc_up() &&
-            !atomic_load_explicit(&s_hfp_audio_connected, memory_order_acquire)) {
-            /* The reply (OK, or ERROR if the assistant had already ended) is only logged. */
-            atomic_store_explicit(&s_action_last, (uint32_t)BRIDGE_ACTION_JOURNAL_END,
-                                  memory_order_release);
-            atomic_store_explicit(&s_action_await_reply, true, memory_order_release);
-            esp_err_t result = esp_hf_client_stop_voice_recognition();
-            ESP_LOGI(TAG, "ASSIST AT+BVRA=0 after the car's hang-up (stops the assistant on the "
-                          "phone): %s", esp_err_to_name(result));
-            if (result != ESP_OK) {
-                atomic_store_explicit(&s_action_await_reply, false, memory_order_release);
-            }
         }
     }
     uint32_t beep_at = atomic_load_explicit(&s_journal_beep_at_ms, memory_order_acquire);
