@@ -203,6 +203,7 @@ final class TaskCatalog {
         if (cmd == null) return new Visual(R.drawable.ic_dialpad, Tone.NEUTRAL);
         if (cmd.n == J.ACTION_JOURNAL) return new Visual(R.drawable.ic_mic, Tone.CORAL);
         if (cmd.n == J.ACTION_PLAN) return new Visual(R.drawable.ic_list, Tone.CORAL);
+        if (cmd.n == J.ACTION_ASSIST) return new Visual(R.drawable.ic_mic, Tone.PRIMARY);
         if (cmd.n == J.ACTION_JOURNAL_END) return new Visual(R.drawable.ic_lock, Tone.NEUTRAL);
         return visualForTask(cmd.task);
     }
