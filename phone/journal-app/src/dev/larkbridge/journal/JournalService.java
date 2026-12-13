@@ -20,6 +20,7 @@ import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
 import android.os.PowerManager;
+import android.provider.Settings;
 
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -47,6 +48,7 @@ public final class JournalService extends Service {
     private static final String CHANNEL_RECORDING = "journal-recording";
     private static final String CHANNEL_NOTES = "journal-notes";
     private static final int NOTE_ID = 1;
+    private static final int NOTE_MIC_ID = 3;
     private static final long RETRY_MS = 15L * 60L * 1000L;
     /** Intent actions for stopping/toggling sessions (in-app only: this service is not exported). */
     static final String ACTION_PHONE_TOGGLE = "dev.larkbridge.journal.PHONE_TOGGLE";
@@ -139,6 +141,27 @@ public final class JournalService extends Service {
         channels();
         String fgs = startInForeground();
         fgsMode = fgs;
+        if (!hasMicrophone()) {
+            if (Settings.canDrawOverlays(this)) {
+                try {
+                    startActivity(new Intent(this, MicUnlockActivity.class)
+                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_NO_ANIMATION));
+                    J.log("mic_unlock_launch");
+                } catch (RuntimeException e) {
+                    J.log("mic_unlock_failed", "error", e.toString());
+                }
+                main.postDelayed(() -> {
+                    if (!hasMicrophone()) {
+                        postMicAlert("LarkBridge Journal needs one tap",
+                                "Restarted in background — tap Enable mic so car recordings aren't silent.");
+                        updateNote();
+                    }
+                }, 2000L);
+            } else {
+                postMicAlert("LarkBridge Journal needs one tap",
+                        "Restarted in background — tap Enable mic so car recordings aren't silent.");
+            }
+        }
         uploader = new Uploader(this, (entry, doc) -> main.post(() -> {
             lastResult = "saved " + entry.optString("ts");
             if (!doc.isEmpty()) J.prefs(this).edit().putString("doc", doc).apply();
@@ -284,6 +307,27 @@ public final class JournalService extends Service {
          * Android 14 only lets a visible app (or a service started from one) hold the microphone. */
         String fgs = startInForeground();
         fgsMode = fgs;
+        if (!hasMicrophone()) {
+            if (Settings.canDrawOverlays(this)) {
+                try {
+                    startActivity(new Intent(this, MicUnlockActivity.class)
+                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_NO_ANIMATION));
+                    J.log("mic_unlock_launch");
+                } catch (RuntimeException e) {
+                    J.log("mic_unlock_failed", "error", e.toString());
+                }
+                main.postDelayed(() -> {
+                    if (!hasMicrophone()) {
+                        postMicAlert("LarkBridge Journal needs one tap",
+                                "Restarted in background — tap Enable mic so car recordings aren't silent.");
+                        updateNote();
+                    }
+                }, 2000L);
+            } else {
+                postMicAlert("LarkBridge Journal needs one tap",
+                        "Restarted in background — tap Enable mic so car recordings aren't silent.");
+            }
+        }
         if (!fgs.startsWith("microphone")) {
             phoneId = null;
             QuickJournalTile.refresh(this);
@@ -410,7 +454,10 @@ public final class JournalService extends Service {
         sessionId = null;
         WavRecorder r = recorder;
         if (r == null) {
-            finishRecording(null, "no recording (the journal call never came up)");
+            String noRec = (endWhy != null && endWhy.contains("microphone blocked"))
+                    ? endWhy
+                    : "no recording (the journal call never came up)";
+            finishRecording(null, noRec);
         } else if (recorderDone) {
             finishRecording(r, recorderError);
         } else {
@@ -599,6 +646,7 @@ public final class JournalService extends Service {
         return "session " + (sessionId != null ? sessionId + " (recording " + (recorder != null
                 ? Math.round(recorder.seconds()) + " s" : "starting") + ")" : "idle")
                 + "; phone " + (phoneId != null ? phoneId : "idle") + "; transcribing " + transcribing + "; waiting to upload " + uploader.pending()
+                + "; fgs " + (hasMicrophone() ? "ok" : "no-mic")
                 + "; last: " + lastResult + "; web app " + (J.url(this).isEmpty() ? "NOT SET" : "set");
     }
 
@@ -654,6 +702,23 @@ public final class JournalService extends Service {
                     .build());
             return b.build();
         }
+        if (!hasMicrophone()) {
+            Intent micIntent = new Intent(this, MainActivity.class)
+                    .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_NEW_TASK)
+                    .putExtra(MainActivity.EXTRA_ENABLE_MIC, true);
+            PendingIntent enableMic = PendingIntent.getActivity(this, 3, micIntent,
+                    PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+            return new Notification.Builder(this, CHANNEL)
+                    .setSmallIcon(R.drawable.ic_stat_journal)
+                    .setContentTitle("LarkBridge Journal · Tap Enable mic")
+                    .setContentText("Restarted in background — open once before car recording")
+                    .setContentIntent(enableMic)
+                    .addAction(new Notification.Action.Builder(
+                            Icon.createWithResource(this, R.drawable.ic_mic), "Enable mic", enableMic).build())
+                    .setOngoing(true)
+                    .setShowWhen(false)
+                    .build();
+        }
         String text = transcribing > 0 ? "Transcribing" : "Waiting for the car's Journal tag";
         return new Notification.Builder(this, CHANNEL)
                 .setSmallIcon(R.drawable.ic_stat_journal)
@@ -668,32 +733,89 @@ public final class JournalService extends Service {
     /** The foreground types the service holds now (startInForeground's answer). */
     private String fgsMode = "none";
 
+    boolean hasMicrophone() {
+        return fgsMode.startsWith("microphone");
+    }
+
     /**
      * From MainActivity while it is visible. Started after a reboot (BootReceiver) the service may
      * hold only connectedDevice: Android refuses the microphone to a service started in the
      * background, and car journals then record silence. A visible app may claim it again.
      */
     void ensureMicrophone() {
-        if (fgsMode.startsWith("microphone")) return;
+        if (hasMicrophone()) {
+            clearMicAlert();
+            return;
+        }
         String before = fgsMode;
         fgsMode = startInForeground();
         J.log("fgs_upgrade", "from", before, "to", fgsMode);
+        if (hasMicrophone()) clearMicAlert();
         updateNote();
+    }
+
+    /**
+     * Called from JournalConnectionService.onCreateOutgoingConnection() before c.setActive().
+     * Attempts to upgrade the foreground service to microphone|phoneCall|connectedDevice while
+     * Telecom holds a binding to our ConnectionService. Returns false if Android still refuses
+     * microphone access so the caller can fail the car session loudly instead of recording silence.
+     */
+    boolean ensureMicrophoneForCarSession() {
+        if (hasMicrophone()) return true;
+        String before = fgsMode;
+        fgsMode = startInForeground();
+        J.log("fgs_car_upgrade", "from", before, "to", fgsMode);
+        if (hasMicrophone()) {
+            clearMicAlert();
+            updateNote();
+            return true;
+        }
+        postMicAlert("Car recording blocked",
+                "Android blocked the mic after reboot/update. Tap Enable mic once, then try again.");
+        updateNote();
+        return false;
+    }
+
+    private void postMicAlert(String title, String text) {
+        Intent micIntent = new Intent(this, MainActivity.class)
+                .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_NEW_TASK)
+                .putExtra(MainActivity.EXTRA_ENABLE_MIC, true);
+        PendingIntent enableMic = PendingIntent.getActivity(this, 4, micIntent,
+                PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+        Notification n = new Notification.Builder(this, CHANNEL_NOTES)
+                .setSmallIcon(android.R.drawable.stat_notify_error)
+                .setContentTitle(title)
+                .setContentText(text)
+                .setContentIntent(enableMic)
+                .addAction(new Notification.Action.Builder(
+                        Icon.createWithResource(this, R.drawable.ic_mic), "Enable mic", enableMic).build())
+                .setAutoCancel(true)
+                .build();
+        getSystemService(NotificationManager.class).notify(NOTE_MIC_ID, n);
+    }
+
+    private void clearMicAlert() {
+        getSystemService(NotificationManager.class).cancel(NOTE_MIC_ID);
     }
 
     private String startInForeground() {
         int all = ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE | ServiceInfo.FOREGROUND_SERVICE_TYPE_PHONE_CALL
                 | ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE;
+        String prev = fgsMode;
         try {
+            fgsMode = "microphone|phoneCall|connectedDevice";
             startForeground(NOTE_ID, ongoing(), all);
-            return "microphone|phoneCall|connectedDevice";
+            return fgsMode;
         } catch (RuntimeException e) {
+            fgsMode = prev;
             J.log("fgs_full_refused", "error", e.toString());
         }
         try {
+            fgsMode = "connectedDevice only (open the app to allow recording)";
             startForeground(NOTE_ID, ongoing(), ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE);
-            return "connectedDevice only (open the app to allow recording)";
+            return fgsMode;
         } catch (RuntimeException e) {
+            fgsMode = "none";
             J.log("fgs_refused", "error", e.toString());
             return "none";
         }

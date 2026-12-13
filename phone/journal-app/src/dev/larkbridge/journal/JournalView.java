@@ -10,6 +10,7 @@ import android.content.pm.PackageManager;
 import android.content.res.ColorStateList;
 import android.graphics.Color;
 import android.net.Uri;
+import android.provider.Settings;
 import android.text.InputType;
 import android.text.TextUtils;
 import android.view.Gravity;
@@ -475,6 +476,15 @@ final class JournalView {
         }
     }
 
+    private void openOverlaySettings() {
+        try {
+            act.startActivity(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                    Uri.parse("package:" + act.getPackageName())));
+        } catch (Exception e) {
+            host.showToast("Couldn't open Display over other apps");
+        }
+    }
+
     // ---------------------------------------------------------------- refresh
 
     void refresh() {
@@ -540,6 +550,17 @@ final class JournalView {
                 heroIcon.setImageTintList(ColorStateList.valueOf(p.statusWarn));
                 heroTitle.setText("Service stopped");
                 heroSubtitle.setText("Allow permissions to listen for bridge");
+            } else if (!s.hasMicrophone()) {
+                statusBadge.setText("Mic locked");
+                statusBadge.setTextColor(p.statusWarn);
+                statusBadge.setBackground(Ui.roundBg(act, p.statusWarnContainer, 12f));
+                heroCard.setBackground(Ui.roundStrokeBg(act, p.statusWarnContainer,
+                        Ui.withAlpha(p.statusWarn, 90), 1f, 24f));
+                heroIconWrap.setBackground(Ui.roundBg(act, p.statusWarnContainer, 15f));
+                heroIcon.setImageResource(R.drawable.ic_warning);
+                heroIcon.setImageTintList(ColorStateList.valueOf(p.statusWarn));
+                heroTitle.setText("Enable mic for car");
+                heroSubtitle.setText("Restarted in background — tap Enable mic");
             } else if (transcribing > 0) {
                 statusBadge.setText("Transcribing");
                 statusBadge.setTextColor(p.statusWarn);
@@ -576,19 +597,41 @@ final class JournalView {
             metricDoc.setTextColor(urlSet ? p.statusOk : p.statusWarn);
 
             heroActions.removeAllViews();
-            heroActions.addView(Ui.tonalButton(act, p, "Test 10 s journal", R.drawable.ic_play, v -> {
-                JournalService svc = JournalService.instance;
-                if (svc == null) {
-                    host.showToast("Allow permissions first");
-                    return;
+            if (s != null && !s.hasMicrophone()) {
+                heroActions.addView(Ui.filledButton(act, p, "Enable mic", R.drawable.ic_mic, v -> {
+                    s.ensureMicrophone();
+                    refresh();
+                    host.showToast(s.hasMicrophone() ? "Microphone ready" : "Could not claim microphone");
+                }));
+                if (!Settings.canDrawOverlays(act)) {
+                    LinearLayout overlayBtn = Ui.outlinedButton(act, p, "Auto after reboot", 0, v -> openOverlaySettings());
+                    LinearLayout.LayoutParams olp = new LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                    olp.leftMargin = Ui.dp(act, 10);
+                    heroActions.addView(overlayBtn, olp);
                 }
-                testEndAtMs = System.currentTimeMillis() + 10_000L;
-                testStarted = false;
-                svc.onAction(J.ACTION_JOURNAL, "test button");
-                root.removeCallbacks(stopTest);
-                root.postDelayed(stopTest, 10_000L);
-                refresh();
-            }));
+            } else {
+                heroActions.addView(Ui.tonalButton(act, p, "Test 10 s journal", R.drawable.ic_play, v -> {
+                    JournalService svc = JournalService.instance;
+                    if (svc == null) {
+                        host.showToast("Allow permissions first");
+                        return;
+                    }
+                    testEndAtMs = System.currentTimeMillis() + 10_000L;
+                    testStarted = false;
+                    svc.onAction(J.ACTION_JOURNAL, "test button");
+                    root.removeCallbacks(stopTest);
+                    root.postDelayed(stopTest, 10_000L);
+                    refresh();
+                }));
+                if (!Settings.canDrawOverlays(act)) {
+                    LinearLayout overlayBtn = Ui.outlinedButton(act, p, "Auto after reboot", 0, v -> openOverlaySettings());
+                    LinearLayout.LayoutParams olp = new LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                    olp.leftMargin = Ui.dp(act, 10);
+                    heroActions.addView(overlayBtn, olp);
+                }
+            }
             if (pending > 0 && urlSet) {
                 LinearLayout flushBtn = Ui.filledButton(act, p, "Upload", R.drawable.ic_sync, v -> {
                     if (s != null) s.flush();
