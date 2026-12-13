@@ -287,8 +287,11 @@ public final class MainActivity extends Activity {
                 || checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED) {
             return;
         }
-        if (JournalService.instance == null) {
+        JournalService s = JournalService.instance;
+        if (s == null) {
             startForegroundService(new Intent(this, JournalService.class));
+        } else {
+            s.ensureMicrophone(); /* after a boot start it may lack the microphone */
         }
     }
 }
