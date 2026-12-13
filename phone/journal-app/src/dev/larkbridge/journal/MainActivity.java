@@ -28,6 +28,7 @@ import java.util.List;
  */
 public final class MainActivity extends Activity {
     static final String EXTRA_TAB = "tab";
+    static final String EXTRA_ENABLE_MIC = "enable_mic";
     private static final int REQ_CORE_PERMS = 1;
     private static final int REQ_CONTACTS_PERMS = 2;
     private static final int REQ_TASKER_PICK = 101;
@@ -316,6 +317,13 @@ public final class MainActivity extends Activity {
         if (journalView != null) journalView.setHostVisible(activeTab == 0);
         JournalService.addStateListener(stateListener);
         startServiceIfAllowed();
+        if (getIntent() != null && getIntent().getBooleanExtra(EXTRA_ENABLE_MIC, false)) {
+            getIntent().removeExtra(EXTRA_ENABLE_MIC);
+            JournalService svc = JournalService.instance;
+            if (svc != null && svc.hasMicrophone()) {
+                Ui.showSnackbar(snackHost, "Microphone ready for car recording", null, null);
+            }
+        }
         if (activeTab == 0) {
             journalView.refresh();
         } else {
@@ -350,6 +358,13 @@ public final class MainActivity extends Activity {
     public void onRequestPermissionsResult(int code, String[] permissions, int[] results) {
         if (code == REQ_CORE_PERMS) {
             startServiceIfAllowed();
+        if (getIntent() != null && getIntent().getBooleanExtra(EXTRA_ENABLE_MIC, false)) {
+            getIntent().removeExtra(EXTRA_ENABLE_MIC);
+            JournalService svc = JournalService.instance;
+            if (svc != null && svc.hasMicrophone()) {
+                Ui.showSnackbar(snackHost, "Microphone ready for car recording", null, null);
+            }
+        }
             if (journalView != null) journalView.refresh();
         } else if (code == REQ_CONTACTS_PERMS) {
             if (results.length == 2 && results[0] == PackageManager.PERMISSION_GRANTED

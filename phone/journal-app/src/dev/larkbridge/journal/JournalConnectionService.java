@@ -52,14 +52,19 @@ public final class JournalConnectionService extends ConnectionService {
 
     @Override
     public Connection onCreateOutgoingConnection(PhoneAccountHandle account, ConnectionRequest request) {
+        JournalService s = JournalService.instance;
+        if (s == null) {
+            J.log("call_without_service");
+            return Connection.createFailedConnection(new DisconnectCause(DisconnectCause.ERROR, "service stopped"));
+        }
+        if (!s.ensureMicrophoneForCarSession()) {
+            J.log("call_refused_no_mic");
+            s.onConnectionGone(null, "microphone blocked after reboot/update — open LarkBridge Journal once");
+            return Connection.createFailedConnection(new DisconnectCause(DisconnectCause.ERROR, "microphone blocked"));
+        }
         JournalConnection c = new JournalConnection(this);
         c.setActive();
-        JournalService s = JournalService.instance;
-        if (s != null) {
-            s.onConnection(c);
-        } else {
-            J.log("call_without_service");
-        }
+        s.onConnection(c);
         return c;
     }
 
