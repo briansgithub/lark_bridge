@@ -111,8 +111,9 @@ int bridge_call_action_number(const char *number);
 #define BRIDGE_ACTION_PLAN 2
 /* The Gemini tag, 555-0113: the same car session, but the S31 starts the phone's assistant with
  * AT+BVRA=1 (as a headset's assistant button does) instead of the app; the assistant's own audio
- * link carries the talk both ways. It ends when the assistant finishes (+BVRA: 0 or its audio
- * link closes: ENDED) or on the car's hang-up (ACTION "1"; the S31 closes the audio link).
+ * link carries the talk both ways (it listens on one link, then answers on a new one). It ends
+ * when the assistant finishes (its audio link stays closed for 8 s: ENDED) or on the car's
+ * hang-up (ACTION "1"; the S31 closes the audio link).
  * Like the journal it plays the speak-now beep once the assistant's audio link is up. */
 #define BRIDGE_ACTION_ASSIST 13
 
