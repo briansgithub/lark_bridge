@@ -640,10 +640,13 @@ static _Atomic uint32_t s_journal_end_ms; /* 0, or when the last session ended *
  * call: the phone reports call 0 about 10 ms after the link closes, 7a 12-11) or a real drop.
  * The session ends cleanly if the phone's call ends within this grace, else it failed. */
 #define S31_JOURNAL_DROP_GRACE_MS 1500U
-/* The Gemini tag: the assistant closes its listening link once it has the question (+BVRA: 0) and
- * opens a new one ~2.4-2.7 s later to speak the answer (9 Pro rig 12-13). Only a link that stays
- * closed this long means it is done; a reopen keeps the session (and the car's call) going. */
+/* The Gemini tag: the assistant closes its listening link once it has the question and opens a new
+ * one ~1.7-2.7 s later to speak the answer (9 Pro rig 12-13). Only a link that stays closed this
+ * long means it is done; a reopen keeps the session (and the car's call) going. Its turn is over
+ * once it sends +BVRA: 0 (with the answer's link, or the listening one when it heard nothing):
+ * then the journal's short grace applies. */
 #define S31_ASSIST_DROP_GRACE_MS 8000U
+static _Atomic bool s_assist_vr_off; /* +BVRA: 0 came in this assistant session */
 static _Atomic uint32_t s_journal_drop_ms; /* 0, or when the phone's audio link closed */
 /* The speak-now beep waits until the car's call audio is open: the output shows the car the call
  * active 2.5 s after its dial. With the phone's HFP already up (Lark on) the phone's link opened
@@ -848,6 +851,7 @@ static esp_err_t phone_action_request(const bridge_call_command_t *command)
         /* The Gemini tag gets the journal's speak-now beep too, same rule: once the phone's audio
          * link is up and the car's call audio is open (Brian, car 12-12). */
         atomic_store_explicit(&s_journal_beeped, false, memory_order_release);
+        atomic_store_explicit(&s_assist_vr_off, false, memory_order_release);
         atomic_store_explicit(&s_journal_start_ms, now_ms(), memory_order_release);
         atomic_store_explicit(&s_journal, true, memory_order_release);
         ESP_LOGI(TAG, "JOURNAL start (action %u, id=%u)%s", action, command->id,
@@ -960,7 +964,9 @@ static void phone_action_tick(uint32_t current_ms)
         journal_fail(BRIDGE_CALL_RESULT_TIMEOUT, "the phone opened no audio link", true);
     }
     uint32_t dropped = atomic_load_explicit(&s_journal_drop_ms, memory_order_acquire);
-    uint32_t grace = journal_is_assist() ? S31_ASSIST_DROP_GRACE_MS : S31_JOURNAL_DROP_GRACE_MS;
+    uint32_t grace = journal_is_assist() && !atomic_load_explicit(&s_assist_vr_off, memory_order_acquire)
+                         ? S31_ASSIST_DROP_GRACE_MS
+                         : S31_JOURNAL_DROP_GRACE_MS;
     if (dropped != 0U && (int32_t)(current_ms - dropped) >= (int32_t)grace) {
         atomic_store_explicit(&s_journal_drop_ms, 0U, memory_order_release);
         if (atomic_load_explicit(&s_journal, memory_order_acquire)) {
@@ -1354,8 +1360,11 @@ static void hfp_callback(esp_hf_client_cb_event_t event, esp_hf_client_cb_param_
                 atomic_load_explicit(&s_journal_sco, memory_order_acquire)) {
                 atomic_store_explicit(&s_journal_drop_ms, now_ms() | 1U, memory_order_release);
                 if (journal_is_assist()) {
+                    bool over = atomic_load_explicit(&s_assist_vr_off, memory_order_acquire);
                     ESP_LOGI(TAG, "JOURNAL the assistant's audio link closed: it is done unless it "
-                                  "reopens within %u ms (to answer)", S31_ASSIST_DROP_GRACE_MS);
+                                  "reopens within %u ms%s",
+                             over ? S31_JOURNAL_DROP_GRACE_MS : S31_ASSIST_DROP_GRACE_MS,
+                             over ? " (its turn is over)" : " (to answer)");
                 } else {
                     ESP_LOGI(TAG, "JOURNAL the phone's audio link closed: ended on the phone if its call "
                                   "ends within %u ms", S31_JOURNAL_DROP_GRACE_MS);
@@ -1415,11 +1424,14 @@ static void hfp_callback(esp_hf_client_cb_event_t event, esp_hf_client_cb_param_
     case ESP_HF_CLIENT_BVRA_EVT:
         call_state_set(3, parameter->bvra.value == ESP_HF_VR_STATE_ENABLED ? 1U : 0U,
                        "voice recognition");
-        if (parameter->bvra.value != ESP_HF_VR_STATE_ENABLED &&
-            atomic_load_explicit(&s_journal, memory_order_acquire) && journal_is_assist()) {
-            /* Not the end: the assistant stops listening here and answers on a new audio link.
-             * The end is its link staying closed (S31_ASSIST_DROP_GRACE_MS). */
-            ESP_LOGI(TAG, "JOURNAL the assistant stopped listening (+BVRA: 0); its answer follows");
+        if (parameter->bvra.value == ESP_HF_VR_STATE_ENABLED) {
+            atomic_store_explicit(&s_assist_vr_off, false, memory_order_release); /* a new turn */
+        } else if (atomic_load_explicit(&s_journal, memory_order_acquire) && journal_is_assist()) {
+            /* Its turn is over (rig 12-13: with the answer's link, or the listening link when it
+             * heard nothing); the session ends once its link is closed past the short grace. */
+            atomic_store_explicit(&s_assist_vr_off, true, memory_order_release);
+            ESP_LOGI(TAG, "JOURNAL the assistant's turn is over (+BVRA: 0): the session ends %u ms "
+                          "after its audio link closes", S31_JOURNAL_DROP_GRACE_MS);
         }
         break;
     case ESP_HF_CLIENT_RING_IND_EVT:
