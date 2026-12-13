@@ -46,7 +46,7 @@ final class PhoneRecorder extends Thread {
         private double floor = Double.MAX_VALUE;
         private int chunks;
         private int loudRun;
-        private boolean spoke;
+        private volatile boolean spoke;
         private long lastLoudMs;
 
         Gate(long silenceMs, long noSpeechMs, long maxMs) {
@@ -107,6 +107,7 @@ final class PhoneRecorder extends Thread {
 
     double seconds() { return frames / (double) RATE; }
     double rms() { return rms; }
+    boolean spoke() { return gate.spoke(); }
 
     @Override
     public void run() {
