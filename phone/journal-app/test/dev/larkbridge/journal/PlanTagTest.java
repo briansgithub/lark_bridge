@@ -62,6 +62,21 @@ public final class PlanTagTest {
         eq("", PlanTag.payload("  ", true), "plan tag, blank");
         eq(null, PlanTag.payload(null, true), "plan tag, null");
         eq(null, PlanTag.payload("pack the tent", false), "no plan tag");
+        // 555-0102 edge cases (2c1fcc7): natural phrasing stays whole, punctuated prefixes drop.
+        eq("Plan for dinner tonight", PlanTag.payload("Plan for dinner tonight", true), "plan tag, natural 'for'");
+        eq("Planning a trip to Asheville", PlanTag.payload("Planning a trip to Asheville", true), "plan tag, planning");
+        eq("Plan’s budget is tight", PlanTag.payload("Plan’s budget is tight", true), "plan tag, curly possessive");
+        eq("buy a tent", PlanTag.payload("Plan: buy a tent", true), "plan tag, colon");
+        eq("buy a tent", PlanTag.payload("Plan - buy a tent", true), "plan tag, hyphen");
+        eq("rebuild the deck", PlanTag.payload("Plan — rebuild the deck", true), "plan tag, em dash");
+        eq("Pack snacks", PlanTag.payload("PLAN, Pack snacks", true), "plan tag, upper case");
+        eq("pack", PlanTag.payload("   Plan,   pack   ", true), "plan tag, padding");
+        eq("", PlanTag.payload("plan.", true), "plan tag, bare with period");
+        eq("the trip: pack snacks", PlanTag.payload("Plan, for the trip: pack snacks", true), "plan tag, punctuated for");
+        eq("step one\nstep two", PlanTag.payload("Plan,\nstep one\nstep two", true), "plan tag, multi-line");
+        // Off the tag, a spoken "Plan" still routes the same way as before 2c1fcc7.
+        eq("a camping trip", PlanTag.payload("Plan a camping trip", false), "off tag, natural phrase");
+        eq(PlanTag.payload("Plan, fix x"), PlanTag.payload("Plan, fix x", false), "off tag = payload(String)");
         is(true, PlanTag.routesToNeonRelay("Plan, fix the reconnect"), "routes a tagged plan");
         is(false, PlanTag.routesToNeonRelay("Plan"), "bare tag goes to the Doc");
         is(false, PlanTag.routesToNeonRelay("Picked up milk and eggs"), "normal entry goes to the Doc");
