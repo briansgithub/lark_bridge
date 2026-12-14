@@ -254,6 +254,20 @@ static inline s31_presence_gate_t s31_presence_gate(s31_presence_profiles_t want
     return gate;
 }
 
+/* A post-action HFP hold (phone_action) only keeps the phone's headset warm for the car's next
+ * voice tag. A real call must not land on it: with no live mic and no call forwarding nothing
+ * would carry the caller's voice until the hold ran out. So the hold yields to any call the
+ * phone reports that is not the journal's own: a ring (an incoming call is never the journal's
+ * outgoing self-managed call), or any call state once the journal no longer masks calls
+ * (its session plus S31_JOURNAL_MASK_TAIL_MS). */
+static inline bool s31_presence_hold_yields(uint8_t call, uint8_t callsetup, bool journal_masked)
+{
+    if (callsetup == 1U) {
+        return true;
+    }
+    return !journal_masked && (call != 0U || callsetup != 0U);
+}
+
 static inline const char *s31_presence_name(s31_presence_profiles_t wanted)
 {
     switch (wanted) {
