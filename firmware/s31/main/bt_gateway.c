@@ -101,6 +101,9 @@ static atomic_bool s_test_probe_deaf; /* `fault frozen_link`: ignore the phone's
  * its answers to the check are ignored, as on a link frozen at a ring. */
 static atomic_bool s_test_frozen_calls;
 static atomic_bool s_test_a2dp_fail; /* a2dp_open_fail: treat A2DP as down for the check */
+/* `fault journal_stall`: next journal/plan start simulates a controller freeze on eSCO setup
+ * (live session, no SCO, deaf to AT+CLCC probe) to test the 5 s + 2 s recovery path. */
+static atomic_bool s_test_journal_stall;
 #endif
 static atomic_uint s_sco_in_n;
 static atomic_uint s_sco_in_len;
@@ -615,11 +618,15 @@ static void call_at_response(esp_hf_at_response_code_t code, esp_hf_cme_err_t cm
 #define S31_ACTION_REST_MS 1500U
 #define S31_ACTION_WAIT_MS 20000U
 #define S31_ACTION_HOLD_MS 6000U
+/* Keep the phone's HFP warm after a Plan/Journal/Gemini session ends so back-to-back calls
+ * avoid tearing down and re-establishing HFP/RFCOMM (real car call_fwd=0, 12-13). */
+#define S31_JOURNAL_HFP_HOLD_MS 20000U
 static _Atomic uint32_t s_action_rest_ms;     /* 0: no rest level due */
 static _Atomic uint32_t s_action_pending;     /* 0: none, else action + 1 */
 static _Atomic uint32_t s_action_deadline_ms; /* while pending */
 static _Atomic uint32_t s_action_hfp_until_ms; /* 0: no HFP hold */
 static atomic_bool s_action_await_reply;      /* the next AT answer is the XAPL's */
+static _Atomic uint32_t s_action_reply_deadline_ms; /* 0, or when an unanswered XAPL/BVRA probes */
 static _Atomic uint32_t s_action_last;        /* the action that XAPL carried */
 
 /* Voice journal (BRIDGE_ACTION_JOURNAL, docs/plan-voice-journal.md): while a session is on, the
@@ -628,6 +635,10 @@ static _Atomic uint32_t s_action_last;        /* the action that XAPL carried */
  * callsetup 2, 3, call 1), so the call state sent to the output hides it during the session and
  * S31_JOURNAL_MASK_TAIL_MS after. Failures go to the output as CALL_RESULT for the start's id. */
 #define S31_JOURNAL_SCO_WAIT_MS 15000U  /* phone's OK to the start -> its audio link up */
+/* Probe the phone link (AT+CLCC) if eSCO still has not opened this long after PHONEACTION OK:
+ * catches an esp-idf#19575 controller freeze on LMP_eSCO_link_req in ~7 s instead of 30 s 0x22,
+ * while a live phone (e.g. missing app) answers OK in ~0.1 s and waits out S31_JOURNAL_SCO_WAIT_MS. */
+#define S31_JOURNAL_SCO_PROBE_MS 5000U
 #define S31_JOURNAL_MASK_TAIL_MS 10000U /* the phone's journal call can outlast the session */
 static atomic_bool s_journal;            /* a session is on */
 static atomic_bool s_journal_live;       /* the phone answered the start */
@@ -635,6 +646,7 @@ static atomic_bool s_journal_sco;        /* the phone's audio link came up in th
 static _Atomic uint32_t s_journal_id;    /* the output's command id of the start */
 static _Atomic uint32_t s_journal_action; /* the start: BRIDGE_ACTION_JOURNAL or _PLAN */
 static _Atomic uint32_t s_journal_sco_deadline_ms;
+static _Atomic uint32_t s_journal_sco_probe_ms; /* 0, or one-shot AT+CLCC probe deadline */
 static _Atomic uint32_t s_journal_end_ms; /* 0, or when the last session ended */
 /* The phone closing its audio link mid-session is either Stop on the phone (the app ends its
  * call: the phone reports call 0 about 10 ms after the link closes, 7a 12-11) or a real drop.
@@ -678,6 +690,15 @@ static bool phone_action_has_level(unsigned action)
            action != BRIDGE_ACTION_JOURNAL_END;
 }
 
+static void journal_result(uint8_t code, const char *why);
+
+static void journal_hold_hfp(uint32_t current_ms)
+{
+    atomic_store_explicit(&s_action_hfp_until_ms,
+                          (current_ms + S31_JOURNAL_HFP_HOLD_MS) | 1U,
+                          memory_order_release);
+}
+
 static void phone_action_send(unsigned action)
 {
     char text[24];
@@ -685,8 +706,25 @@ static void phone_action_send(unsigned action)
      * ESP_BT_HF_AT_SEND_XAPL_LEN (14) characters: "LB-ACTION-0001". */
     (void)snprintf(text, sizeof(text), "LB-ACTION-%04u", action % 10000U);
     uint32_t sent_ms = now_ms();
+#if CONFIG_LARKBRIDGE_TEST_IMAGE
+    if (bridge_call_action_session((int)action) &&
+        atomic_exchange_explicit(&s_test_journal_stall, false, memory_order_acq_rel)) {
+        atomic_store_explicit(&s_test_probe_deaf, true, memory_order_release);
+        atomic_store_explicit(&s_journal_sco_deadline_ms,
+                              (sent_ms + S31_JOURNAL_SCO_WAIT_MS) | 1U, memory_order_release);
+        atomic_store_explicit(&s_journal_sco_probe_ms,
+                              (sent_ms + S31_JOURNAL_SCO_PROBE_MS) | 1U, memory_order_release);
+        atomic_store_explicit(&s_journal_live, true, memory_order_release);
+        journal_result(BRIDGE_CALL_RESULT_OK, "simulated eSCO stall");
+        ESP_LOGW(TAG, "TEST: PHONEACTION %u simulated frozen eSCO setup (probe in %u ms)", action,
+                 (unsigned)S31_JOURNAL_SCO_PROBE_MS);
+        return;
+    }
+#endif
     atomic_store_explicit(&s_action_last, action, memory_order_release);
     atomic_store_explicit(&s_action_await_reply, true, memory_order_release);
+    atomic_store_explicit(&s_action_reply_deadline_ms, (sent_ms + CALL_RESPONSE_TIMEOUT_MS) | 1U,
+                          memory_order_release);
     esp_err_t result = esp_hf_client_send_xapl(text, 0U);
     bool level = phone_action_has_level(action);
     if (result == ESP_OK && level) {
@@ -702,6 +740,7 @@ static void phone_action_send(unsigned action)
              esp_err_to_name(result));
     if (result != ESP_OK) {
         atomic_store_explicit(&s_action_await_reply, false, memory_order_release);
+        atomic_store_explicit(&s_action_reply_deadline_ms, 0U, memory_order_release);
         phone_action_tone(false);
     }
 }
@@ -721,6 +760,8 @@ static void phone_assist_now(void)
     uint32_t sent_ms = now_ms();
     atomic_store_explicit(&s_action_last, (uint32_t)BRIDGE_ACTION_ASSIST, memory_order_release);
     atomic_store_explicit(&s_action_await_reply, true, memory_order_release);
+    atomic_store_explicit(&s_action_reply_deadline_ms, (sent_ms + CALL_RESPONSE_TIMEOUT_MS) | 1U,
+                          memory_order_release);
     esp_err_t result = esp_hf_client_start_voice_recognition();
     atomic_store_explicit(&s_action_hfp_until_ms,
                           (sent_ms + S31_ACTION_REST_MS + S31_ACTION_HOLD_MS) | 1U,
@@ -729,6 +770,7 @@ static void phone_assist_now(void)
              esp_err_to_name(result));
     if (result != ESP_OK) {
         atomic_store_explicit(&s_action_await_reply, false, memory_order_release);
+        atomic_store_explicit(&s_action_reply_deadline_ms, 0U, memory_order_release);
     }
 }
 
@@ -819,12 +861,16 @@ static void journal_fail(uint8_t code, const char *why, bool tell_phone)
         return;
     }
     atomic_store_explicit(&s_journal_end_ms, now_ms() | 1U, memory_order_release);
+    atomic_store_explicit(&s_journal_sco_probe_ms, 0U, memory_order_release);
     update_call_route();
     ESP_LOGW(TAG, "JOURNAL failed: %s", why);
     journal_result(code, why);
     phone_action_tone(false);
     if (tell_phone && phone_slc_up() && !journal_is_assist()) {
         phone_action_send(BRIDGE_ACTION_JOURNAL_END);
+    }
+    if (code != BRIDGE_CALL_RESULT_NO_PHONE) {
+        journal_hold_hfp(now_ms());
     }
     journal_close_audio("failed");
 }
@@ -836,8 +882,11 @@ static void journal_phone_ended(const char *why)
     if (!atomic_exchange_explicit(&s_journal, false, memory_order_acq_rel)) {
         return;
     }
-    atomic_store_explicit(&s_journal_end_ms, now_ms() | 1U, memory_order_release);
+    uint32_t now = now_ms();
+    atomic_store_explicit(&s_journal_end_ms, now | 1U, memory_order_release);
+    atomic_store_explicit(&s_journal_sco_probe_ms, 0U, memory_order_release);
     atomic_store_explicit(&s_journal_drop_ms, 0U, memory_order_release);
+    journal_hold_hfp(now);
     update_call_route();
     ESP_LOGI(TAG, "JOURNAL ended on the phone: %s", why);
     journal_result(BRIDGE_CALL_RESULT_ENDED, why);
@@ -863,6 +912,7 @@ static esp_err_t phone_action_request(const bridge_call_command_t *command)
         atomic_store_explicit(&s_journal_sco, false, memory_order_release);
         atomic_store_explicit(&s_journal_id, command->id, memory_order_release);
         atomic_store_explicit(&s_journal_end_ms, 0U, memory_order_release);
+        atomic_store_explicit(&s_journal_sco_probe_ms, 0U, memory_order_release);
         atomic_store_explicit(&s_journal_drop_ms, 0U, memory_order_release);
         atomic_store_explicit(&s_journal_beep_at_ms, 0U, memory_order_release);
         /* The Gemini tag gets the journal's speak-now beep too, same rule: once the phone's audio
@@ -877,8 +927,10 @@ static esp_err_t phone_action_request(const bridge_call_command_t *command)
         ESP_LOGI(TAG, "JOURNAL start (action %u, id=%u)%s", action, command->id,
                  action == BRIDGE_ACTION_ASSIST ? ": the phone's assistant" : "");
     } else if (action == BRIDGE_ACTION_JOURNAL_END) {
+        uint32_t now = now_ms();
         bool was = atomic_exchange_explicit(&s_journal, false, memory_order_acq_rel);
-        atomic_store_explicit(&s_journal_end_ms, now_ms() | 1U, memory_order_release);
+        atomic_store_explicit(&s_journal_end_ms, now | 1U, memory_order_release);
+        atomic_store_explicit(&s_journal_sco_probe_ms, 0U, memory_order_release);
         update_call_route();
         uint32_t expected = atomic_load_explicit(&s_journal_action, memory_order_acquire) + 1U;
         bool unsent = atomic_compare_exchange_strong(&s_action_pending, &expected, 0U);
@@ -904,11 +956,13 @@ static esp_err_t phone_action_request(const bridge_call_command_t *command)
             if (answering) {
                 atomic_store_explicit(&s_assist_hush_due, true, memory_order_release);
             }
-            atomic_store_explicit(&s_assist_hush_until_ms, (now_ms() + S31_ASSIST_HUSH_MS) | 1U,
+            atomic_store_explicit(&s_assist_hush_until_ms, (now + S31_ASSIST_HUSH_MS) | 1U,
                                   memory_order_release);
+            journal_hold_hfp(now);
             return ESP_OK;
         }
         phone_action_send(action);
+        journal_hold_hfp(now_ms());
         journal_close_audio("the car ended the session");
         return ESP_OK;
     }
@@ -984,6 +1038,26 @@ static void phone_action_tick(uint32_t current_ms)
                 phone_action_tone(false);
             }
         }
+    }
+    uint32_t reply_due = atomic_load_explicit(&s_action_reply_deadline_ms, memory_order_acquire);
+    if (reply_due != 0U && (int32_t)(current_ms - reply_due) >= 0 &&
+        atomic_exchange_explicit(&s_action_await_reply, false, memory_order_acq_rel)) {
+        atomic_store_explicit(&s_action_reply_deadline_ms, 0U, memory_order_release);
+        unsigned last = atomic_load_explicit(&s_action_last, memory_order_acquire);
+        ESP_LOGW(TAG, "PHONEACTION %u: no AT reply in %u ms; checking phone link", last,
+                 (unsigned)CALL_RESPONSE_TIMEOUT_MS);
+        atomic_store_explicit(&s_at_unanswered, true, memory_order_release);
+    }
+    uint32_t sco_probe = atomic_load_explicit(&s_journal_sco_probe_ms, memory_order_acquire);
+    if (sco_probe != 0U &&
+        atomic_load_explicit(&s_journal, memory_order_acquire) &&
+        atomic_load_explicit(&s_journal_live, memory_order_acquire) &&
+        !atomic_load_explicit(&s_journal_sco, memory_order_acquire) &&
+        (int32_t)(current_ms - sco_probe) >= 0 &&
+        atomic_exchange_explicit(&s_journal_sco_probe_ms, 0U, memory_order_acq_rel) != 0U) {
+        ESP_LOGW(TAG, "JOURNAL no phone audio link after %u ms; checking phone link",
+                 (unsigned)S31_JOURNAL_SCO_PROBE_MS);
+        atomic_store_explicit(&s_at_unanswered, true, memory_order_release);
     }
     if (atomic_load_explicit(&s_journal, memory_order_acquire) &&
         atomic_load_explicit(&s_journal_live, memory_order_acquire) &&
@@ -1332,6 +1406,9 @@ static void hfp_callback(esp_hf_client_cb_event_t event, esp_hf_client_cb_param_
 #endif
         if (parameter->conn_stat.state == ESP_HF_CLIENT_CONNECTION_STATE_DISCONNECTED) {
             atomic_store(&s_hfp_audio_connected, false);
+            atomic_store_explicit(&s_action_await_reply, false, memory_order_release);
+            atomic_store_explicit(&s_action_reply_deadline_ms, 0U, memory_order_release);
+            atomic_store_explicit(&s_journal_sco_probe_ms, 0U, memory_order_release);
             s31_gateway_apply_session_event(BRIDGE_SESSION_EVENT_HFP_DOWN);
             s_call_present = false;
             s_call_setup = false;
@@ -1374,6 +1451,7 @@ static void hfp_callback(esp_hf_client_cb_event_t event, esp_hf_client_cb_param_
                 /* The link first: the worker fails a live session whose link is not up by its
                  * deadline (rig 12-13: live set first lost that race once). */
                 atomic_store_explicit(&s_journal_sco, true, memory_order_release);
+                atomic_store_explicit(&s_journal_sco_probe_ms, 0U, memory_order_release);
                 if (atomic_exchange_explicit(&s_assist_err_ms, 0U, memory_order_acq_rel) != 0U) {
                     atomic_store_explicit(&s_journal_sco_deadline_ms,
                                           (now_ms() + S31_JOURNAL_SCO_WAIT_MS) | 1U,
@@ -1500,6 +1578,7 @@ static void hfp_callback(esp_hf_client_cb_event_t event, esp_hf_client_cb_param_
     case ESP_HF_CLIENT_AT_RESPONSE_EVT:
         atomic_fetch_add_explicit(&s_at_responses, 1U, memory_order_release);
         if (atomic_exchange_explicit(&s_action_await_reply, false, memory_order_acq_rel)) {
+            atomic_store_explicit(&s_action_reply_deadline_ms, 0U, memory_order_release);
             bool ok = parameter->at_response.code == ESP_HF_AT_RESPONSE_CODE_OK;
             unsigned last = atomic_load_explicit(&s_action_last, memory_order_acquire);
             ESP_LOGI(TAG, "PHONEACTION phone answered %s", ok ? "OK" : "ERROR");
@@ -1514,8 +1593,12 @@ static void hfp_callback(esp_hf_client_cb_event_t event, esp_hf_client_cb_param_
                 } else if (!ok) {
                     journal_fail(BRIDGE_CALL_RESULT_ERROR, "the phone answered ERROR", false);
                 } else if (atomic_load_explicit(&s_journal, memory_order_acquire)) {
+                    uint32_t now = now_ms();
                     atomic_store_explicit(&s_journal_sco_deadline_ms,
-                                          (now_ms() + S31_JOURNAL_SCO_WAIT_MS) | 1U,
+                                          (now + S31_JOURNAL_SCO_WAIT_MS) | 1U,
+                                          memory_order_release);
+                    atomic_store_explicit(&s_journal_sco_probe_ms,
+                                          (now + S31_JOURNAL_SCO_PROBE_MS) | 1U,
                                           memory_order_release);
                     atomic_store_explicit(&s_journal_live, true, memory_order_release);
                     journal_result(BRIDGE_CALL_RESULT_OK, "the phone has the start");
@@ -2861,6 +2944,11 @@ bool s31_bt_test_fault(const char *kind)
          * the S31 restarts (which clears this). */
         atomic_store_explicit(&s_test_frozen_calls, true, memory_order_release);
         ESP_LOGW(TAG, "TEST: phone link frozen for call commands until the restart");
+        return true;
+    } else if (strcmp(kind, "journal_stall") == 0) {
+        /* Next journal/plan start simulates an LMP freeze on eSCO setup (live, no SCO, probe deaf). */
+        atomic_store_explicit(&s_test_journal_stall, true, memory_order_release);
+        ESP_LOGW(TAG, "TEST: next journal/plan start will simulate a frozen eSCO setup");
         return true;
     } else if (strcmp(kind, "conn_exists") == 0) {
         /* Same as a full page of 0x0b; recycles only if no profile is really up. */
