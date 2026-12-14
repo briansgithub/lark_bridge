@@ -619,7 +619,9 @@ static void call_at_response(esp_hf_at_response_code_t code, esp_hf_cme_err_t cm
 #define S31_ACTION_WAIT_MS 20000U
 #define S31_ACTION_HOLD_MS 6000U
 /* Keep the phone's HFP warm after a Plan/Journal/Gemini session ends so back-to-back calls
- * avoid tearing down and re-establishing HFP/RFCOMM (real car call_fwd=0, 12-13). */
+ * avoid tearing down and re-establishing HFP/RFCOMM (real car call_fwd=0, 12-13): a cold
+ * action waits ~3 s for HFP, and hang-up -> voice button -> "call Plan" takes 10-20 s.
+ * Any hold ends early when a real phone call appears (s31_presence_hold_yields). */
 #define S31_JOURNAL_HFP_HOLD_MS 20000U
 static _Atomic uint32_t s_action_rest_ms;     /* 0: no rest level due */
 static _Atomic uint32_t s_action_pending;     /* 0: none, else action + 1 */
@@ -1020,6 +1022,19 @@ static void phone_action_tick(uint32_t current_ms)
             atomic_store_explicit(&s_journal_beeped, true, memory_order_release);
             s31_audio_router_beep(S31_JOURNAL_GO_BEEP_HZ, S31_JOURNAL_GO_BEEP_MS);
             ESP_LOGI(TAG, "JOURNAL speak-now beep");
+        }
+    }
+    /* (Not while the last XAPL awaits its answer or its rest level is due: those need HFP.) */
+    if (atomic_load_explicit(&s_action_hfp_until_ms, memory_order_acquire) != 0U &&
+        !atomic_load_explicit(&s_journal, memory_order_acquire) &&
+        !atomic_load_explicit(&s_action_await_reply, memory_order_acquire) &&
+        atomic_load_explicit(&s_action_rest_ms, memory_order_acquire) == 0U) {
+        bridge_call_state_t call;
+        (void)s31_bt_call_state(&call);
+        if (s31_presence_hold_yields(call.call, call.callsetup, journal_masks_calls(current_ms))) {
+            atomic_store_explicit(&s_action_hfp_until_ms, 0U, memory_order_release);
+            ESP_LOGI(TAG, "PHONEACTION HFP hold released: a phone call (call=%u setup=%u)",
+                     (unsigned)call.call, (unsigned)call.callsetup);
         }
     }
     uint32_t pending = atomic_load_explicit(&s_action_pending, memory_order_acquire);

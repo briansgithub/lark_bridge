@@ -94,6 +94,46 @@ static int action_tests(void)
     return 0;
 }
 
+/* The post-session HFP hold yields to a real phone call (12-14). */
+static int hold_yield_tests(void)
+{
+    /* A ring always wins: an incoming call is never the journal's own outgoing call. */
+    CHECK(s31_presence_hold_yields(0U, 1U, true));
+    CHECK(s31_presence_hold_yields(0U, 1U, false));
+    CHECK(s31_presence_hold_yields(1U, 1U, true)); /* call waiting */
+    /* Outgoing or active calls: the journal's own call while it masks, a real call after. */
+    CHECK(!s31_presence_hold_yields(0U, 2U, true));
+    CHECK(!s31_presence_hold_yields(0U, 3U, true));
+    CHECK(!s31_presence_hold_yields(1U, 0U, true));
+    CHECK(s31_presence_hold_yields(0U, 2U, false));
+    CHECK(s31_presence_hold_yields(0U, 3U, false));
+    CHECK(s31_presence_hold_yields(1U, 0U, false));
+    /* No call: the hold stays. */
+    CHECK(!s31_presence_hold_yields(0U, 0U, false));
+    CHECK(!s31_presence_hold_yields(0U, 0U, true));
+
+    /* Car present, Lark off, no forwarding: a session ends and the hold keeps HFP up; a call
+     * rings in the hold. Once the hold yields (phone_action false), HFP drops within a tick,
+     * so the call rings on the phone instead of on a headset with no mic. */
+    s31_presence_t p;
+    g_start = g_now = 7000U;
+    s31_presence_init(&p, g_now);
+    step(&p, true, false, false, 12000U);
+    CHECK(p.wanted == S31_PRESENCE_A2DP);
+    step_action(&p, true, false, 5000U); /* the hold */
+    CHECK(p.wanted == S31_PRESENCE_A2DP_HFP);
+    g_now += 250U;
+    s31_presence_input_t ring_held = {true, false, true, g_now, false, true};
+    (void)s31_presence_update(&p, &ring_held);
+    CHECK(p.wanted == S31_PRESENCE_A2DP_HFP); /* held: the mic-loss rule waits */
+    g_now += 250U;
+    s31_presence_input_t ring_free = {true, false, true, g_now, false, false};
+    uint32_t events = s31_presence_update(&p, &ring_free);
+    CHECK(p.wanted == S31_PRESENCE_A2DP);
+    CHECK((events & S31_PRESENCE_EV_GRACE_EXPIRED) != 0U);
+    return 0;
+}
+
 static uint32_t take_events(void)
 {
     uint32_t e = g_events;
@@ -324,7 +364,7 @@ static int retry_tests(void)
 
 int main(void)
 {
-    if (gate_tests() || retry_tests() || action_tests()) {
+    if (gate_tests() || retry_tests() || action_tests() || hold_yield_tests()) {
         return 1;
     }
     const uint32_t starts[] = {0U, 123456U, UINT32_MAX - 30000U, UINT32_MAX - 100U};
