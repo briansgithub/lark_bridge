@@ -108,7 +108,8 @@ Teardown triggers:
 | Phone HFP not up within 20 s | `JOURNAL failed no_phone` | ends the call, low beep in SCO | nothing |
 | XAPL/ACCEV send error | same, `send_failed` | same | nothing |
 | Phone SCO not opened within 15 s of the start level | `JOURNAL failed no_sco`, sends end level 5 | ends the call, low beep | level 60, so Tasker cleans up |
-| Phone HFP/SCO drops mid-session | `JOURNAL failed phone_drop` | ends the call, low beep | SCO lost: Tasker stops and saves the partial |
+| Stop on the phone (app ends its call; call 0 within 1.5 s of SCO closing) | `JOURNAL ended on the phone`, CALL_RESULT `ended` | ends the call at once, no beep | the app saves the entry |
+| Phone HFP/SCO drops mid-session (call still up 1.5 s later) | `JOURNAL failed phone_drop` | ends the call, low beep | SCO lost: Tasker stops and saves the partial |
 | Car SLC drops (car leaves) | gets `JOURNAL end car_gone`, sends level 5 | journal state cleared | level 60: Tasker saves |
 | S31 restart mid-session | journal flag lost; the 32UE sees UART session reset | ends the call | SCO lost: saves |
 

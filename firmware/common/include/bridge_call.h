@@ -40,6 +40,7 @@ typedef enum {
     BRIDGE_CALL_RESULT_NO_PHONE = 2, /* no hands-free link to the phone */
     BRIDGE_CALL_RESULT_REFUSED = 3,  /* the bridge refused it (dial allowlist) */
     BRIDGE_CALL_RESULT_TIMEOUT = 4,  /* no answer from the phone in time */
+    BRIDGE_CALL_RESULT_ENDED = 5,    /* a recording session the phone ended: a clean end */
 } bridge_call_result_code_t;
 
 typedef struct {
@@ -103,15 +104,32 @@ int bridge_call_action_number(const char *number);
  * its start (the app sends that entry to Neon Relay); its end is ACTION "1" too.
  * Actions 03-99 are ordinary phone actions.
  * The S31 answers ACTION "0" with CALL_RESULT (same id): OK once the phone has the start,
- * anything else = the session failed (also later, e.g. the phone's audio link dropped). */
+ * ENDED later = the phone ended the session (Stop on the phone): the car's call ends with no
+ * error cue; anything else = the session failed (also later, e.g. the phone's audio link dropped). */
 #define BRIDGE_ACTION_JOURNAL 0
 #define BRIDGE_ACTION_JOURNAL_END 1
 #define BRIDGE_ACTION_PLAN 2
+/* The Gemini tag, 555-0113: the same car session, but the S31 starts the phone's assistant with
+ * AT+BVRA=1 (as a headset's assistant button does) instead of the app; the assistant's own audio
+ * link carries the talk both ways (it listens on one link, then answers on a new one). It ends
+ * when the assistant finishes (its link closed 1.5 s after +BVRA: 0, else 8 s: ENDED) or on the car's
+ * hang-up (ACTION "1"; the S31 closes the audio link and pauses the answer if the phone goes on
+ * playing it as media). An ERROR to AT+BVRA=1 fails the session only if no audio link opens
+ * within 1.5 s (the phone's assistant, still up from a hang-up, answers ERROR yet listens).
+ * Like the journal it plays the speak-now beep once the assistant's audio link is up. */
+#define BRIDGE_ACTION_ASSIST 13
 
 /* Whether an action starts a recording session (the journal or the Plan tag). */
 static inline bool bridge_call_action_records(int action)
 {
     return action == BRIDGE_ACTION_JOURNAL || action == BRIDGE_ACTION_PLAN;
+}
+
+/* Whether an action starts a car session (shown to the car as a call): a recording or the
+ * assistant. */
+static inline bool bridge_call_action_session(int action)
+{
+    return bridge_call_action_records(action) || action == BRIDGE_ACTION_ASSIST;
 }
 
 /* Masks a number for logs: "len=10 last2=47". */

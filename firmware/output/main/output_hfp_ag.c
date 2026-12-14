@@ -547,7 +547,9 @@ static void on_car_journal(const char *number, int action)
     s_journal_end_at_ms = 0U;
     snprintf(s_journal_number, sizeof(s_journal_number), "%s", number != NULL ? number : "");
     portEXIT_CRITICAL(&s_car_mux);
-    respond_dial(true, action == BRIDGE_ACTION_PLAN ? "voice plan" : "voice journal");
+    respond_dial(true, action == BRIDGE_ACTION_PLAN     ? "voice plan"
+                       : action == BRIDGE_ACTION_ASSIST ? "phone assistant"
+                                                        : "voice journal");
     car_set(FAKE_CALL_DIALING, false, s_journal_number, "journal");
     car_set(FAKE_CALL_ALERTING, false, s_journal_number, "journal");
     uint8_t id = 0U;
@@ -608,6 +610,8 @@ static bool journal_on_result(const bridge_call_result_t *result)
     }
     if (ok) {
         ESP_LOGI(TAG, "JOURNAL the phone has the start (id=%u)", result->id);
+    } else if (result->result == BRIDGE_CALL_RESULT_ENDED) {
+        journal_end("the phone ended the session", false); /* the phone already ended its call */
     } else {
         journal_fail_soon(bridge_call_result_name(result->result));
     }
@@ -674,7 +678,7 @@ void output_hfp_ag_on_call_ack(uint8_t id, uint8_t status)
 void output_hfp_ag_on_call_result(const bridge_call_result_t *result)
 {
     bool ok = result->result == BRIDGE_CALL_RESULT_OK;
-    if (!ok) {
+    if (!ok && result->result != BRIDGE_CALL_RESULT_ENDED) {
         atomic_fetch_add(&s_fwd_failed, 1U);
     }
     ESP_LOGI(TAG, "CALLFWD result id=%u %s -> %s cme=%u", result->id,
@@ -960,7 +964,7 @@ static void on_car_action(int action)
 static void on_car_dial(const char *number, bool redial, bool memory)
 {
     int action = redial || memory ? -1 : bridge_call_action_number(number);
-    if (bridge_call_action_records(action)) {
+    if (bridge_call_action_session(action)) {
         on_car_journal(number, action);
         return;
     }
