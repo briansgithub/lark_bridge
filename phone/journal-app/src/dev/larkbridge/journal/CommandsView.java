@@ -523,7 +523,8 @@ final class CommandsView {
 
         String subText = fixed
                 ? (cmd.n == J.ACTION_JOURNAL ? "Voice journal"
-                        : cmd.n == J.ACTION_PLAN ? "Plan to Neon Relay" : "Reserved")
+                        : cmd.n == J.ACTION_PLAN ? "Plan to Neon Relay"
+                        : cmd.n == J.ACTION_ASSIST ? "Phone's assistant (Gemini)" : "Reserved")
                 : (cmd.task.isEmpty() ? "No task" : cmd.task);
         TextView subTv = Ui.text(act, subText, 13f, p.onSurfaceVariant, Ui.SANS);
         subTv.setSingleLine(true);
@@ -1124,7 +1125,8 @@ final class CommandsView {
             int n = slot[0];
             if (n < CommandMap.FIRST || n > CommandMap.LAST || CommandMap.isFixed(n)) {
                 host.showSnackbar("Choose 00–99 (not " + CommandMap.two(J.ACTION_JOURNAL) + ", "
-                        + CommandMap.two(J.ACTION_JOURNAL_END) + " or " + CommandMap.two(J.ACTION_PLAN) + ")",
+                        + CommandMap.two(J.ACTION_JOURNAL_END) + ", " + CommandMap.two(J.ACTION_PLAN) + " or "
+                        + CommandMap.two(J.ACTION_ASSIST) + ")",
                         null, null);
                 return;
             }

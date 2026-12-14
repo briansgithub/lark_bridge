@@ -189,6 +189,8 @@ public final class JournalService extends Service {
                 startSession(action == J.ACTION_PLAN);
             } else if (action == J.ACTION_JOURNAL_END) {
                 endSession("the car hung up");
+            } else if (action == J.ACTION_ASSIST) {
+                // The bridge starts the phone's assistant itself (AT+BVRA=1): nothing to run here.
             } else if (action >= 0) {
                 Intent relay = new Intent(J.RELAY_ACTION);
                 relay.putExtra("action", action);
