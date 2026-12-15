@@ -1,19 +1,52 @@
-# Provisional two-board wiring
+# Two-board wiring (S31 ↔ 32UE)
 
-This pinout is selected from exposed, non-flash pins and is committed so firmware and wiring cannot
-drift independently. It remains **PENDING HARDWARE** until continuity and board schematics are
-checked on the delivered revisions.
+This is the permanent record of the wiring between the ESP32-S31-Function-CoreBoard-1 ("S31",
+COM3 on BigBoy) and the ESP32-DevKitC-32UE ("32UE", COM4). Firmware and wiring must not drift
+independently: if you change a pin in code, change this table in the same commit.
 
 ## Inter-board signals
 
-| Purpose | S31 J2 / GPIO | Direction | ESP32-DevKitC GPIO |
-|---|---|---|---|
-| I2S BCLK | J2-13 / GPIO47 | S31 → ESP32 | GPIO26 |
-| I2S WS/LRCK | J2-14 / GPIO48 | S31 → ESP32 | GPIO25 |
-| I2S DATA | J2-15 / GPIO45 | S31 → ESP32 | GPIO22 |
-| UART control | J2-17 / GPIO43 TX | S31 → ESP32 | GPIO16 RX2 |
-| UART control | J2-18 / GPIO44 RX | ESP32 → S31 | GPIO17 TX2 |
-| Signal ground | J2-1 or J2-2 / G | both | GND |
+| Signal | S31 J2 pin | S31 GPIO | Direction | 32UE GPIO |
+|---|---|---|---|---|
+| I2S BCLK | J2-13 | GPIO47 | S31 → 32UE | GPIO26 |
+| I2S WS/LRCK | J2-14 | GPIO48 | S31 → 32UE | GPIO25 |
+| I2S DATA | J2-15 | GPIO45 (S31 `dout`) | S31 → 32UE | GPIO22 (32UE `din`) |
+| UART link | J2-17 | GPIO43 (S31 UART1 TX) | S31 → 32UE | GPIO16 (32UE UART2 RX) |
+| UART link | J2-18 | GPIO44 (S31 UART1 RX) | 32UE → S31 | GPIO17 (32UE UART2 TX) |
+| Signal ground | J2-1 or J2-2 (G) | — | shared | any GND |
+
+Six wires. In words: **32UE GPIO16 goes to S31 GPIO43 (J2-17), and 32UE GPIO17 goes to S31
+GPIO44 (J2-18)**. The UART is crossed (each TX to the other board's RX); the three I2S lines run
+one way, S31 to 32UE; ground is shared. Link UART is 921600 baud, 8N1, on both sides.
+
+### Where each column comes from
+
+- **GPIO numbers: confirmed by code.** These are the pins the firmware actually drives:
+  - S31: `firmware/s31/main/s31_config.h` (`S31_I2S_BCLK_GPIO` 47, `S31_I2S_WS_GPIO` 48,
+    `S31_I2S_DATA_GPIO` 45, `S31_LINK_UART_PORT` 1, `S31_LINK_UART_TX_GPIO` 43,
+    `S31_LINK_UART_RX_GPIO` 44, `S31_LINK_UART_BAUD` 921600), used by `audio_router.c`
+    (`.dout`) and `link_uart.c` (`uart_set_pin`).
+  - 32UE: `firmware/output/main/Kconfig.projbuild` defaults (`LARKBRIDGE_OUTPUT_I2S_BCLK_GPIO` 26,
+    `..._I2S_WS_GPIO` 25, `..._I2S_DATA_GPIO` 22, `..._UART_RX_GPIO` 16, `..._UART_TX_GPIO` 17,
+    `..._UART_BAUD` 921600), used by `output_audio.c` (`.din`) and `output_control.c`
+    (`UART_NUM_2`, `uart_set_pin`). No `sdkconfig.defaults` overrides them.
+- **S31 J2 pin positions: from this doc's original provisional pinout,** not yet checked against
+  the delivered board.
+- **Printed board labels: not recorded.** Neither board's silkscreen text near these pins has been
+  photographed legibly (the 2026-11-24 H0 photo shows the jumpers but not the labels). Do not
+  assume a label from a product page. Next time the harness is open, take close-up photos of both
+  headers with pin 1 visible and add the printed label of each pin to the table above.
+
+### Checking the link after rewiring
+
+Boot both boards, then send `status` to each over its USB serial console. The link is good when:
+
+- S31 status shows `"uart":{... "peer":true, "hello":true ...}`;
+- 32UE status shows `"uart":{... "alive":true, "hello":true ...}`. On test images, `hb_rx` in
+  the same object should also rise between two reads.
+
+If neither side sees the other, the UART pair is most likely not crossed, or ground is missing.
+If the link is up but there is no audio, check the three I2S wires.
 
 Both boards use 3.3-V logic. Keep the I2S/UART harness short. Do not add level shifters unless the
 delivered board documentation contradicts the 3.3-V interface.
