@@ -15,6 +15,7 @@ ESP32-DevKitC-32UE <--------- A2DP + AVRCP ----------------> car / speaker
 
 Start with the [ESP32 development handoff](firmware/docs/resume-here.md). It links the
 [port plan](ESP32_PORT_PLAN.md), the first-hardware runbook, and the qualification criteria.
+The S31 ↔ 32UE pinout is in [`firmware/docs/wiring.md`](firmware/docs/wiring.md).
 Use the Raspberry Pi implementation below as a behavioral reference.
 
 ## Raspberry Pi implementation history
