@@ -52,18 +52,19 @@ int main(void)
     CHECK(!key(&s, true, 104000U, NULL));
     CHECK(s == 0U);
 
-    /* The retry slot is 4.5 to 5.5 s after the previous dropped press. */
+    /* The retry slot is 4.5 to 5.5 s after the previous dropped press (at 102608, a multiple of
+     * 16 ms, so the anchor is exact). */
     s = car_play_guard_pack(100000U, false);
-    CHECK(key(&s, true, 102600U, NULL));
+    CHECK(key(&s, true, 102608U, NULL));
     uint32_t after_one = s;
-    CHECK(!key(&s, true, 102600U + 4499U, NULL)); /* the driver's, between the car's presses */
+    CHECK(!key(&s, true, 102608U + 4499U, NULL)); /* the driver's, between the car's presses */
     CHECK(s == 0U);                               /* ...and it ends the guard */
     s = after_one;
-    CHECK(key(&s, true, 102600U + 4500U, NULL));
+    CHECK(key(&s, true, 102608U + 4500U, NULL));
     s = after_one;
-    CHECK(key(&s, true, 102600U + 5499U, NULL));
+    CHECK(key(&s, true, 102608U + 5499U, NULL));
     s = after_one;
-    CHECK(!key(&s, true, 102600U + 5500U, NULL)); /* the car would have pressed by now */
+    CHECK(!key(&s, true, 102608U + 5500U, NULL)); /* the car would have pressed by now */
     CHECK(s == 0U);
 
     /* The car does not press: the guard is over 4 s after the end. */
