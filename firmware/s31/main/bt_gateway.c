@@ -687,8 +687,8 @@ static bool assist_media_on(void)
 #endif
 }
 
-/* A call or a session ended: a car Play in the next CAR_PLAY_GUARD_MS goes to the phone only if
- * the music played as it began. */
+/* A call or a session ended: the car's automatic Plays after it (car_play_guard.h) go to the
+ * phone only if the music played as it began. */
 static void car_play_guard_ended(uint32_t current_ms, bool music_before)
 {
     atomic_store_explicit(&s_car_play_guard, car_play_guard_pack(current_ms, music_before),
@@ -2929,13 +2929,22 @@ static bool tap_send(void *context, uint8_t label, uint8_t command, uint8_t stat
 
 bool s31_bt_car_play_dropped(uint8_t command)
 {
-    uint32_t age = 0U;
     uint32_t packed = atomic_load_explicit(&s_car_play_guard, memory_order_acquire);
-    if (!car_play_guard_drop(packed, command == ESP_AVRC_PT_CMD_PLAY, now_ms(), &age)) {
+    car_play_guard_result_t result;
+    do {
+        result = car_play_guard_key(packed, command == ESP_AVRC_PT_CMD_PLAY, now_ms());
+        /* A call or session that ends meanwhile re-arms the guard: decide again on its state. */
+    } while (result.next != packed &&
+             !atomic_compare_exchange_weak_explicit(&s_car_play_guard, &packed, result.next,
+                                                    memory_order_acq_rel, memory_order_acquire));
+    if (!result.drop) {
         return false;
     }
-    ESP_LOGI(TAG, "CARBTN Play dropped (the music was off before the last call or session, "
-                  "%lu ms after its end)", (unsigned long)age);
+    uint32_t press = car_play_guard_drops(packed) + 1U;
+    ESP_LOGI(TAG, "CARBTN Play dropped (the car's press %lu of %u; the music was off before the "
+                  "last call or session; %lu ms after %s)",
+             (unsigned long)press, CAR_PLAY_GUARD_PRESSES, (unsigned long)result.age_ms,
+             press == 1U ? "its end" : "the car's previous press");
     return true;
 }
 
