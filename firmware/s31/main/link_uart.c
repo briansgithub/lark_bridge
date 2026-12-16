@@ -222,6 +222,10 @@ static bridge_ack_status_t dispatch_avrcp(const bridge_packet_t *packet)
     if (!bridge_sequence_tracker_would_accept(&s_avrcp_sequences, packet->sequence)) {
         return BRIDGE_ACK_OK;
     }
+    if (s31_bt_car_play_dropped(command)) {
+        (void)bridge_sequence_tracker_accept(&s_avrcp_sequences, packet->sequence); /* final */
+        return BRIDGE_ACK_OK;
+    }
     esp_err_t result = s31_bt_send_avrcp(command, key_state,
                                          bridge_tap_origin(s_output_session, packet->sequence));
     if (result == ESP_OK) {
