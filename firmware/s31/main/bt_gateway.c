@@ -835,7 +835,14 @@ static uint32_t s_assist_hush_origin = 0xa5510000U;
  * opens its audio link ~0.1-0.2 s later and listens again (rig 12-13). So an ERROR fails the
  * session only if no audio link follows within this time. */
 #define S31_ASSIST_ERROR_SCO_MS 1500U
-static _Atomic uint32_t s_assist_err_ms; /* 0, or when an ERROR'd start fails */
+static _Atomic uint32_t s_assist_err_ms; /* 0, or when an ERROR'd start fails (or retries) */
+/* A window left up by an answer paused mid-way (rig 12-15, A2 then A3.1) answers ERROR, reports
+ * voice recognition on and opens no audio link at all. After AT+BVRA=0 the phone takes AT+BVRA=1
+ * again and opens its link in 0.1 s. So the first ERROR'd start with no link this long after
+ * gets AT+BVRA=0 and one more start; a second ERROR fails as before. */
+#define S31_ASSIST_ERROR_RETRY_MS 700U
+#define S31_ASSIST_RETRY_GAP_MS 300U
+static _Atomic bool s_assist_retried; /* this session's start was sent again */
 
 static void phone_assist_send(void)
 {
@@ -963,6 +970,7 @@ static esp_err_t phone_action_request(const bridge_call_command_t *command)
         atomic_store_explicit(&s_journal_beeped, false, memory_order_release);
         atomic_store_explicit(&s_assist_vr_off, false, memory_order_release);
         atomic_store_explicit(&s_assist_err_ms, 0U, memory_order_release);
+        atomic_store_explicit(&s_assist_retried, false, memory_order_release);
         atomic_store_explicit(&s_assist_hush_until_ms, 0U, memory_order_release); /* not this one's answer */
         atomic_store_explicit(&s_assist_media_due_ms, 0U, memory_order_release);
         atomic_store_explicit(&s_assist_media_until_ms, 0U, memory_order_release);
@@ -1055,7 +1063,15 @@ static void phone_action_tick(uint32_t current_ms)
     uint32_t err_at = atomic_load_explicit(&s_assist_err_ms, memory_order_acquire);
     if (err_at != 0U && (int32_t)(current_ms - err_at) >= 0 &&
         atomic_exchange_explicit(&s_assist_err_ms, 0U, memory_order_acq_rel) != 0U) {
-        journal_fail(BRIDGE_CALL_RESULT_ERROR, "the phone answered ERROR", false);
+        if (atomic_load_explicit(&s_journal, memory_order_acquire) && journal_is_assist() &&
+            !atomic_exchange_explicit(&s_assist_retried, true, memory_order_acq_rel)) {
+            ESP_LOGI(TAG, "ASSIST no audio link after the ERROR: AT+BVRA=0 (%s), AT+BVRA=1 again in %u ms",
+                     esp_err_to_name(esp_hf_client_stop_voice_recognition()), S31_ASSIST_RETRY_GAP_MS);
+            atomic_store_explicit(&s_assist_after_ms, (current_ms + S31_ASSIST_RETRY_GAP_MS) | 1U,
+                                  memory_order_release);
+        } else {
+            journal_fail(BRIDGE_CALL_RESULT_ERROR, "the phone answered ERROR", false);
+        }
     }
     uint32_t hush_until = atomic_load_explicit(&s_assist_hush_until_ms, memory_order_acquire);
     if (hush_until != 0U && (int32_t)(current_ms - hush_until) >= 0) {
@@ -1678,11 +1694,12 @@ static void hfp_callback(esp_hf_client_cb_event_t event, esp_hf_client_cb_param_
             if (bridge_call_action_session((int)last)) {
                 if (!ok && last == BRIDGE_ACTION_ASSIST &&
                     atomic_load_explicit(&s_journal, memory_order_acquire) && journal_is_assist()) {
-                    atomic_store_explicit(&s_assist_err_ms, (now_ms() + S31_ASSIST_ERROR_SCO_MS) | 1U,
-                                          memory_order_release);
+                    bool retried = atomic_load_explicit(&s_assist_retried, memory_order_acquire);
+                    unsigned wait = retried ? S31_ASSIST_ERROR_SCO_MS : S31_ASSIST_ERROR_RETRY_MS;
+                    atomic_store_explicit(&s_assist_err_ms, (now_ms() + wait) | 1U, memory_order_release);
                     ESP_LOGI(TAG, "ASSIST the phone answered ERROR (its assistant may still be up): "
-                                  "the session fails unless its audio link opens within %u ms",
-                             S31_ASSIST_ERROR_SCO_MS);
+                                  "%s unless its audio link opens within %u ms",
+                             retried ? "the session fails" : "AT+BVRA=0 and one more start", wait);
                 } else if (!ok) {
                     journal_fail(BRIDGE_CALL_RESULT_ERROR, "the phone answered ERROR", false);
                 } else if (atomic_load_explicit(&s_journal, memory_order_acquire)) {
