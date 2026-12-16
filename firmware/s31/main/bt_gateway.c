@@ -676,6 +676,13 @@ static _Atomic uint32_t s_assist_media_due_ms;   /* 0, or when the listening lin
 static _Atomic uint32_t s_assist_media_until_ms; /* 0, or the end of the answer-link watch */
 #if CONFIG_LARKBRIDGE_TEST_IMAGE
 static atomic_bool s_test_assist_media;
+/* Test image: when the answer's first packet and first sound reach the S31 after the hand-off to
+ * media, so the answer's delay splits into the phone's part and the bridge's (bench 12-16).
+ * 0 = not watching, else the hand-off time | 1. */
+#define S31_TEST_ONSET_PEAK 200
+#define S31_TEST_ONSET_WATCH_MS 15000U
+static _Atomic uint32_t s_test_onset_from_ms;
+static atomic_bool s_test_onset_packet_seen;
 #endif
 
 static bool assist_media_on(void)
@@ -1098,6 +1105,10 @@ static void phone_action_tick(uint32_t current_ms)
         ESP_LOGI(TAG, "ASSIST answer to media: AT+BVRA=0 %s, session ended %lu ms after the "
                       "listening link closed",
                  esp_err_to_name(vr), (unsigned long)(current_ms - media_due));
+#if CONFIG_LARKBRIDGE_TEST_IMAGE
+        atomic_store_explicit(&s_test_onset_packet_seen, false, memory_order_relaxed);
+        atomic_store_explicit(&s_test_onset_from_ms, current_ms | 1U, memory_order_release);
+#endif
         journal_phone_ended("the assistant has the question: its answer goes to media");
     }
     uint32_t beep_at = atomic_load_explicit(&s_journal_beep_at_ms, memory_order_acquire);
@@ -1738,6 +1749,27 @@ static void a2dp_data_callback(const uint8_t *data, uint32_t length)
     if (atomic_load_explicit(&s_a2dp_format_supported, memory_order_acquire)) {
         s31_audio_router_write_a2dp(data, length);
     }
+#if CONFIG_LARKBRIDGE_TEST_IMAGE
+    uint32_t onset_from = atomic_load_explicit(&s_test_onset_from_ms, memory_order_acquire);
+    if (onset_from != 0U) {
+        uint32_t onset_age = now_ms() - onset_from;
+        if (!atomic_exchange_explicit(&s_test_onset_packet_seen, true, memory_order_relaxed)) {
+            ESP_LOGI(TAG, "TEST onset: the answer's first A2DP packet %lu ms after the hand-off",
+                     (unsigned long)onset_age);
+        }
+        int peak = 0;
+        for (uint32_t i = 0U; i + 1U < length; i += 2U) {
+            int sample = (int16_t)((uint16_t)data[i] | ((uint16_t)data[i + 1U] << 8));
+            int magnitude = sample < 0 ? -sample : sample;
+            peak = magnitude > peak ? magnitude : peak;
+        }
+        if (peak >= S31_TEST_ONSET_PEAK || onset_age > S31_TEST_ONSET_WATCH_MS) {
+            atomic_store_explicit(&s_test_onset_from_ms, 0U, memory_order_release);
+            ESP_LOGI(TAG, "TEST onset: the answer's first sound (peak %d) %lu ms after the hand-off",
+                     peak, (unsigned long)onset_age);
+        }
+    }
+#endif
 }
 
 static void a2dp_callback(esp_a2d_cb_event_t event, esp_a2d_cb_param_t *parameter)
