@@ -17,6 +17,9 @@ bool s31_bt_avrcp_command_supported(uint8_t command);
 /* origin identifies the car tap (bridge_tap_origin of output session and sequence); a repeat
  * with the same origin is a retry of the same tap. */
 esp_err_t s31_bt_send_avrcp(uint8_t command, uint8_t key_state, uint32_t origin);
+/* A car key from the output: true when it is the car's own Play after a call or session that
+ * began with the music off (car_play_guard.h); the caller then drops it. */
+bool s31_bt_car_play_dropped(uint8_t command);
 #if CONFIG_LARKBRIDGE_TEST_IMAGE
 /* Test-image fault hooks for Astra case 5 (stranded AVRCP release). */
 bool s31_bt_test_fault(const char *kind);

@@ -10,6 +10,7 @@
 #include "bridge_link.h"
 #include "bridge_session.h"
 #include "bridge_tap.h"
+#include "car_play_guard.h"
 #include "esp_a2dp_api.h"
 #include "esp_avrc_api.h"
 #include "esp_bt.h"
@@ -661,6 +662,44 @@ static _Atomic uint32_t s_journal_end_ms; /* 0, or when the last session ended *
  * then the journal's short grace applies. */
 #define S31_ASSIST_DROP_GRACE_MS 8000U
 static _Atomic bool s_assist_vr_off; /* +BVRA: 0 came in this assistant session */
+/* The car-Play guard (car_play_guard.h): the last call's or session's end, packed. */
+static _Atomic uint32_t s_car_play_guard;
+static _Atomic bool s_session_music_before; /* the music played as this session began */
+static bool music_seen_recently(uint32_t current_ms);
+/* `fault assist_media` (test image): once the assistant has the question (its listening link
+ * closes after the beep), send AT+BVRA=0 and end the session at once. The 9 Pro then plays its
+ * answer as media over A2DP, with no call audio (car 12-15 run C: 2 s after the AT+BVRA=0).
+ * Ending the car's call at once lets the car switch to music before the answer starts; the 8 s
+ * reopen grace kept the call up past the answer's first seconds and they were lost. */
+#define S31_ASSIST_MEDIA_CLOSE_MS 10000U
+static _Atomic uint32_t s_assist_media_due_ms;   /* 0, or when the listening link closed */
+static _Atomic uint32_t s_assist_media_until_ms; /* 0, or the end of the answer-link watch */
+#if CONFIG_LARKBRIDGE_TEST_IMAGE
+static atomic_bool s_test_assist_media;
+#endif
+
+static bool assist_media_on(void)
+{
+#if CONFIG_LARKBRIDGE_TEST_IMAGE
+    return atomic_load_explicit(&s_test_assist_media, memory_order_acquire);
+#else
+    return false;
+#endif
+}
+
+/* A call or a session ended: a car Play in the next CAR_PLAY_GUARD_MS goes to the phone only if
+ * the music played as it began. */
+static void car_play_guard_ended(uint32_t current_ms, bool music_before)
+{
+    atomic_store_explicit(&s_car_play_guard, car_play_guard_pack(current_ms, music_before),
+                          memory_order_release);
+}
+
+static void car_play_guard_session_ended(uint32_t current_ms)
+{
+    car_play_guard_ended(current_ms,
+                         atomic_load_explicit(&s_session_music_before, memory_order_acquire));
+}
 static _Atomic uint32_t s_journal_drop_ms; /* 0, or when the phone's audio link closed */
 /* The speak-now beep waits until the car's call audio is open: the output shows the car the call
  * active 2.5 s after its dial. With the phone's HFP already up (Lark on) the phone's link opened
@@ -864,6 +903,7 @@ static void journal_fail(uint8_t code, const char *why, bool tell_phone)
     }
     atomic_store_explicit(&s_journal_end_ms, now_ms() | 1U, memory_order_release);
     atomic_store_explicit(&s_journal_sco_probe_ms, 0U, memory_order_release);
+    car_play_guard_session_ended(now_ms());
     update_call_route();
     ESP_LOGW(TAG, "JOURNAL failed: %s", why);
     journal_result(code, why);
@@ -888,6 +928,7 @@ static void journal_phone_ended(const char *why)
     atomic_store_explicit(&s_journal_end_ms, now | 1U, memory_order_release);
     atomic_store_explicit(&s_journal_sco_probe_ms, 0U, memory_order_release);
     atomic_store_explicit(&s_journal_drop_ms, 0U, memory_order_release);
+    car_play_guard_session_ended(now);
     journal_hold_hfp(now);
     update_call_route();
     ESP_LOGI(TAG, "JOURNAL ended on the phone: %s", why);
@@ -923,6 +964,13 @@ static esp_err_t phone_action_request(const bridge_call_command_t *command)
         atomic_store_explicit(&s_assist_vr_off, false, memory_order_release);
         atomic_store_explicit(&s_assist_err_ms, 0U, memory_order_release);
         atomic_store_explicit(&s_assist_hush_until_ms, 0U, memory_order_release); /* not this one's answer */
+        atomic_store_explicit(&s_assist_media_due_ms, 0U, memory_order_release);
+        atomic_store_explicit(&s_assist_media_until_ms, 0U, memory_order_release);
+        /* The car pauses the music as it dials the tag (0x46, 0.1 s after the dial): judge by
+         * what played just before too. */
+        atomic_store_explicit(&s_session_music_before,
+                              meta_phone_playing() || music_seen_recently(now_ms()),
+                              memory_order_release);
         atomic_store_explicit(&s_journal_start_ms, now_ms(), memory_order_release);
         atomic_store_explicit(&s_journal, true, memory_order_release);
         update_call_route();
@@ -933,6 +981,9 @@ static esp_err_t phone_action_request(const bridge_call_command_t *command)
         bool was = atomic_exchange_explicit(&s_journal, false, memory_order_acq_rel);
         atomic_store_explicit(&s_journal_end_ms, now | 1U, memory_order_release);
         atomic_store_explicit(&s_journal_sco_probe_ms, 0U, memory_order_release);
+        if (was) {
+            car_play_guard_session_ended(now);
+        }
         update_call_route();
         uint32_t expected = atomic_load_explicit(&s_journal_action, memory_order_acquire) + 1U;
         bool unsent = atomic_compare_exchange_strong(&s_action_pending, &expected, 0U);
@@ -1014,6 +1065,24 @@ static void phone_action_tick(uint32_t current_ms)
         ESP_LOGI(TAG, "ASSIST the ended assistant goes on as media: pausing it: %s",
                  esp_err_to_name(s31_bt_send_avrcp(ESP_AVRC_PT_CMD_PAUSE, BRIDGE_KEY_TAP,
                                                    ++s_assist_hush_origin)));
+    }
+    uint32_t media_until = atomic_load_explicit(&s_assist_media_until_ms, memory_order_acquire);
+    if (media_until != 0U && (int32_t)(current_ms - media_until) >= 0) {
+        atomic_store_explicit(&s_assist_media_until_ms, 0U, memory_order_release);
+    }
+    uint32_t media_due = atomic_exchange_explicit(&s_assist_media_due_ms, 0U, memory_order_acq_rel);
+    if (media_due != 0U && atomic_load_explicit(&s_journal, memory_order_acquire) &&
+        journal_is_assist() && !atomic_load_explicit(&s_assist_vr_off, memory_order_acquire) &&
+        !atomic_load_explicit(&s_hfp_audio_connected, memory_order_acquire)) {
+        /* The listening link closed and has not reopened: the assistant has the question. */
+        esp_err_t vr = esp_hf_client_stop_voice_recognition();
+        atomic_store_explicit(&s_assist_vr_off, true, memory_order_release);
+        atomic_store_explicit(&s_assist_media_until_ms, (current_ms + S31_ASSIST_MEDIA_CLOSE_MS) | 1U,
+                              memory_order_release);
+        ESP_LOGI(TAG, "ASSIST answer to media: AT+BVRA=0 %s, session ended %lu ms after the "
+                      "listening link closed",
+                 esp_err_to_name(vr), (unsigned long)(current_ms - media_due));
+        journal_phone_ended("the assistant has the question: its answer goes to media");
     }
     uint32_t beep_at = atomic_load_explicit(&s_journal_beep_at_ms, memory_order_acquire);
     if (beep_at != 0U && (int32_t)(current_ms - beep_at) >= 0) {
@@ -1497,9 +1566,13 @@ static void hfp_callback(esp_hf_client_cb_event_t event, esp_hf_client_cb_param_
                 /* A hang-up in the assistant's listen-to-answer gap finds no link to close;
                  * its answer then opens one after the session (rig 12-13). Close it. */
                 uint32_t hush = atomic_load_explicit(&s_assist_hush_until_ms, memory_order_acquire);
+                /* With the answer sent to media, a link it still opens is closed the same way:
+                 * the 9 Pro then goes on as media (car 12-15 run B). */
+                uint32_t media = atomic_load_explicit(&s_assist_media_until_ms, memory_order_acquire);
+                bool watch = (hush != 0U && (int32_t)(now_ms() - hush) < 0) ||
+                             (media != 0U && (int32_t)(now_ms() - media) < 0);
                 esp_bd_addr_t peer;
-                if (hush != 0U && (int32_t)(now_ms() - hush) < 0 && !s_call_present &&
-                    !s_call_setup && upstream_snapshot(peer)) {
+                if (watch && !s_call_present && !s_call_setup && upstream_snapshot(peer)) {
                     ESP_LOGI(TAG, "ASSIST the ended assistant opened its answer's audio link: closing it: %s",
                              esp_err_to_name(esp_hf_client_disconnect_audio(peer)));
                 }
@@ -1518,6 +1591,11 @@ static void hfp_callback(esp_hf_client_cb_event_t event, esp_hf_client_cb_param_
                                   "reopens within %u ms%s",
                              over ? S31_JOURNAL_DROP_GRACE_MS : S31_ASSIST_DROP_GRACE_MS,
                              over ? " (its turn is over)" : " (to answer)");
+                    if (!over && assist_media_on() &&
+                        atomic_load_explicit(&s_journal_beeped, memory_order_acquire)) {
+                        atomic_store_explicit(&s_assist_media_due_ms, now_ms() | 1U,
+                                              memory_order_release); /* the worker */
+                    }
                 } else {
                     ESP_LOGI(TAG, "JOURNAL the phone's audio link closed: ended on the phone if its call "
                                   "ends within %u ms", S31_JOURNAL_DROP_GRACE_MS);
@@ -2178,7 +2256,8 @@ static void adaptive_profiles_step(bool *hfp_up, bool *hfp_down, bool *a2dp_up, 
  * call breaks that: the phone sees the S31 go away and leaves the music paused (bench
  * 2026-12-09: after a normal reject the music came back in about 3 s, after a restart at the
  * ring never). So remember whether the music played when the call began. */
-static uint32_t s_music_seen_ms;  /* last tick the phone reported playing outside a call */
+/* Last tick the phone reported playing outside a call (atomic: sessions start on another task). */
+static _Atomic uint32_t s_music_seen_ms;
 static uint32_t s_call_gone_ms;   /* when the last call went away; 0 while one is on */
 static bool s_call_was_on;
 static bool s_music_before_call;
@@ -2194,6 +2273,13 @@ static bool music_before_call_began(uint32_t current_ms)
            (int32_t)(at - s_music_seen_ms) <= (int32_t)S31_FROZEN_MUSIC_LOOKBACK_MS;
 }
 
+/* Whether the phone played music outside a call up to the last lookback (any task). */
+static bool music_seen_recently(uint32_t current_ms)
+{
+    uint32_t seen = atomic_load_explicit(&s_music_seen_ms, memory_order_acquire);
+    return seen != 0U && (int32_t)(current_ms - seen) <= (int32_t)S31_FROZEN_MUSIC_LOOKBACK_MS;
+}
+
 static void music_call_track(uint32_t current_ms)
 {
     portENTER_CRITICAL(&s_meta_mux);
@@ -2205,6 +2291,10 @@ static void music_call_track(uint32_t current_ms)
         s_call_gone_ms = 0U;
     } else if (!call_on && s_call_was_on) {
         s_call_gone_ms = current_ms | 1U;
+        /* A session's own phone call (the journal app's) leaves the session's record. */
+        if (!journal_masks_calls(current_ms)) {
+            car_play_guard_ended(current_ms, s_music_before_call);
+        }
     }
     s_call_was_on = call_on;
     if (playing && !call_on) {
@@ -2820,6 +2910,18 @@ static bool tap_send(void *context, uint8_t label, uint8_t command, uint8_t stat
     return result == ESP_OK;
 }
 
+bool s31_bt_car_play_dropped(uint8_t command)
+{
+    uint32_t age = 0U;
+    uint32_t packed = atomic_load_explicit(&s_car_play_guard, memory_order_acquire);
+    if (!car_play_guard_drop(packed, command == ESP_AVRC_PT_CMD_PLAY, now_ms(), &age)) {
+        return false;
+    }
+    ESP_LOGI(TAG, "CARBTN Play dropped (the music was off before the last call or session, "
+                  "%lu ms after its end)", (unsigned long)age);
+    return true;
+}
+
 esp_err_t s31_bt_send_avrcp(uint8_t command, uint8_t key_state, uint32_t origin)
 {
     if (!s31_bt_avrcp_command_supported(command) || key_state > BRIDGE_KEY_TAP) {
@@ -2983,6 +3085,13 @@ bool s31_bt_test_fault(const char *kind)
     } else if (strcmp(kind, "beep") == 0) {
         s31_audio_router_beep(S31_ALERT_BEEP_HZ, S31_ALERT_BEEP_MS);
         ESP_LOGW(TAG, "TEST: alert beep");
+        return true;
+    } else if (strcmp(kind, "assist_media") == 0 || strcmp(kind, "assist_media_off") == 0) {
+        bool on = kind[12] == '\0';
+        atomic_store_explicit(&s_test_assist_media, on, memory_order_release);
+        ESP_LOGW(TAG, "TEST: the assistant's answer goes to %s", on ? "media (AT+BVRA=0 once it "
+                                                                      "has the question)"
+                                                                    : "the call");
         return true;
     } else if (strcmp(kind, "mic_off") == 0 || strcmp(kind, "mic_on") == 0 ||
                strcmp(kind, "mic_auto") == 0) {
