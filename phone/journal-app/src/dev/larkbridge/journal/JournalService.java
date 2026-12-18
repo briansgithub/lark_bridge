@@ -48,6 +48,10 @@ public final class JournalService extends Service {
     private static final String CHANNEL_RECORDING = "journal-recording";
     private static final String CHANNEL_NOTES = "journal-notes";
     private static final int NOTE_ID = 1;
+    /** Separate ID from NOTE_ID: if the user mutes the idle "journal" channel, Android drops
+     *  updates switching NOTE_ID from "journal-recording" back to "journal" and leaves the stale
+     *  recording notification stuck forever. Swapping FGS IDs lets us cancel the old ID cleanly. */
+    private static final int NOTE_RECORDING_ID = 4;
     private static final int NOTE_MIC_ID = 3;
     private static final long RETRY_MS = 15L * 60L * 1000L;
     /** Intent actions for stopping/toggling sessions (in-app only: this service is not exported). */
@@ -196,9 +200,11 @@ public final class JournalService extends Service {
             if (phoneId != null) stopPhoneSession("second quick tap");
             else startPhoneSession();
         } else if (intent != null && ACTION_PHONE_STOP.equals(intent.getAction())) {
-            stopPhoneSession("stop button");
+            if (phoneId != null) stopPhoneSession("stop button");
+            else updateNote();
         } else if (intent != null && ACTION_CAR_STOP.equals(intent.getAction())) {
-            onAction(J.ACTION_JOURNAL_END, "notification");
+            if (sessionId != null) onAction(J.ACTION_JOURNAL_END, "notification");
+            else updateNote();
         }
         return START_STICKY;
     }
@@ -208,6 +214,7 @@ public final class JournalService extends Service {
         if (phoneRecorder != null) phoneRecorder.finish("app stopped"); /* the WAV is kept, not queued */
         if (phoneWake.isHeld()) phoneWake.release();
         endSession("app stopped");
+        getSystemService(NotificationManager.class).cancel(NOTE_RECORDING_ID);
         unregisterReceiver(vendor);
         getSystemService(ConnectivityManager.class).unregisterNetworkCallback(network);
         main.removeCallbacksAndMessages(null);
@@ -732,6 +739,8 @@ public final class JournalService extends Service {
 
     /** The foreground types the service holds now (startInForeground's answer). */
     private String fgsMode = "none";
+    private int fgsType;
+    private int fgsNoteId;
 
     boolean hasMicrophone() {
         return fgsMode.startsWith("microphone");
@@ -798,31 +807,62 @@ public final class JournalService extends Service {
         getSystemService(NotificationManager.class).cancel(NOTE_MIC_ID);
     }
 
+    private int currentNoteId() {
+        return recordingKind().isRecording() ? NOTE_RECORDING_ID : NOTE_ID;
+    }
+
     private String startInForeground() {
         int all = ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE | ServiceInfo.FOREGROUND_SERVICE_TYPE_PHONE_CALL
                 | ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE;
+        int activeId = currentNoteId();
+        int staleId = activeId == NOTE_RECORDING_ID ? NOTE_ID : NOTE_RECORDING_ID;
+        NotificationManager nm = getSystemService(NotificationManager.class);
         String prev = fgsMode;
         try {
             fgsMode = "microphone|phoneCall|connectedDevice";
-            startForeground(NOTE_ID, ongoing(), all);
+            startForeground(activeId, ongoing(), all);
+            fgsType = all;
+            fgsNoteId = activeId;
+            nm.cancel(staleId);
             return fgsMode;
         } catch (RuntimeException e) {
             fgsMode = prev;
             J.log("fgs_full_refused", "error", e.toString());
         }
         try {
+            int cd = ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE;
             fgsMode = "connectedDevice only (open the app to allow recording)";
-            startForeground(NOTE_ID, ongoing(), ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE);
+            startForeground(activeId, ongoing(), cd);
+            fgsType = cd;
+            fgsNoteId = activeId;
+            nm.cancel(staleId);
             return fgsMode;
         } catch (RuntimeException e) {
             fgsMode = "none";
+            fgsType = 0;
+            fgsNoteId = 0;
             J.log("fgs_refused", "error", e.toString());
             return "none";
         }
     }
 
     private void updateNote() {
-        getSystemService(NotificationManager.class).notify(NOTE_ID, ongoing());
+        NotificationManager nm = getSystemService(NotificationManager.class);
+        int activeId = currentNoteId();
+        int staleId = activeId == NOTE_RECORDING_ID ? NOTE_ID : NOTE_RECORDING_ID;
+        Notification n = ongoing();
+        if (fgsType != 0 && activeId != fgsNoteId) {
+            try {
+                startForeground(activeId, n, fgsType);
+                fgsNoteId = activeId;
+            } catch (RuntimeException e) {
+                J.log("fgs_swap_failed", "from", fgsNoteId, "to", activeId, "error", e.toString());
+                nm.notify(activeId, n);
+            }
+        } else {
+            nm.notify(activeId, n);
+        }
+        nm.cancel(staleId);
         notifyUi();
     }
 
